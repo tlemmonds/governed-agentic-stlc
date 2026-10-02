@@ -1,0 +1,22 @@
+# Confidence gating thresholds (kickoff spec §9). Thresholds are config, not code.
+# Phase 3 reads risk_tiers and combinatorial_coverage (to pick the gap-fill strength);
+# the full gate (gating.py) lands in Phase 5.
+
+risk_tiers:
+  critical: [BR-03, BR-05, BR-07, AC-02, AC-01]
+  standard: ["*"]
+dimensions:
+  requirement_coverage: {hard_min: 1.0}
+  combinatorial_coverage:
+    critical: {t: 3, min: 0.95}
+    standard: {t: 2, min: 1.0}
+  execution_evidence: {require: [oracle_match, ui_api_reconcile]}
+  stability: {max_flaky_rate: 0.05, max_retries: 1}
+  review: {max_edit_rate_soft: 0.40}
+  generation_checks: {must_pass: true}
+hard_blockers:
+  - requirement_without_evidence
+  - oracle_mismatch_classified_PRODUCT_DEFECT
+  - kane_playwright_disagreement_on_critical
+  - human_approval_missing_or_bypassed
+soft_thresholds: [combinatorial_below_target, flaky_above_threshold, high_edit_rate]

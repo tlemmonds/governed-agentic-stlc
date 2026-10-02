@@ -82,5 +82,102 @@ def coverage(
         console.print(f"wrote {write_coverage_artifacts(result, out)}")
 
 
+audit_app = typer.Typer(no_args_is_help=True, help="Audit log tools.")
+app.add_typer(audit_app, name="audit")
+llm_app = typer.Typer(no_args_is_help=True, help="LLM gateway fixtures.")
+app.add_typer(llm_app, name="llm")
+
+
+def _gate(auto_approve: bool, interactive: bool):
+    from stlc.hitl import AutoApproveGate, CLIHumanGate, ParkingGate
+
+    if auto_approve:
+        return AutoApproveGate()
+    return CLIHumanGate() if interactive else ParkingGate()
+
+
+def _print_outcome(outcome) -> None:
+    color = {"GREEN": "green", "YELLOW": "yellow", "RED": "red"}.get(outcome.verdict or "", "white")
+    console.print(f"run {outcome.run_id}: status [bold]{outcome.status}[/]")
+    if outcome.verdict:
+        console.print(f"verdict [bold {color}]{outcome.verdict}[/]")
+        if not outcome.human_signed:
+            console.print("[bold red]NOT HUMAN SIGNED[/]")
+    if outcome.halt_reason:
+        console.print(escape(f"reason: {outcome.halt_reason}"))
+    if outcome.html:
+        console.print(f"report {outcome.html}")
+    if outcome.status == "parked":
+        console.print(f"resume with: stlc resume {outcome.run_id}")
+
+
+@app.command("run")
+def run(
+    mode: str = typer.Option("replay", help="replay | live"),
+    fixture_set: str = typer.Option("none", help="Replay fixture set (recorded per AUT preset)."),
+    spec_version: str = typer.Option("current", "--spec-version"),
+    auto_approve: bool = typer.Option(False, "--auto-approve", help="CI/replay only: NOT human."),
+    interactive: bool = typer.Option(True, help="Ask checkpoints in the terminal; else park."),
+    llm: str = typer.Option("replay", help="LLM provider: replay | anthropic | record"),
+    decisions: Path | None = typer.Option(None, help="Human-decisions file to read/write."),
+) -> None:
+    """Run the governed pipeline end to end."""
+    from stlc.hitl import DECISIONS_PATH
+    from stlc.runner import RunConfig, new_run_id, start
+
+    cfg = RunConfig(
+        run_id=new_run_id(),
+        mode=mode,
+        spec_version=spec_version,
+        auto_approve=auto_approve,
+        fixture_set=fixture_set if mode == "replay" else None,
+        llm_provider=llm,
+        decisions_path=str(decisions or DECISIONS_PATH),
+    )
+    outcome = start(cfg, _gate(auto_approve, interactive))
+    _print_outcome(outcome)
+    if outcome.status not in ("complete", "parked"):
+        raise typer.Exit(2)
+
+
+@app.command("resume")
+def resume_cmd(
+    run_id: str,
+    auto_approve: bool = typer.Option(False, "--auto-approve"),
+) -> None:
+    """Resume a parked run from its persisted checkpoint."""
+    from stlc.runner import resume
+
+    _print_outcome(resume(run_id, _gate(auto_approve, True)))
+
+
+@audit_app.command("verify")
+def audit_verify(target: str = typer.Argument(..., help="audit.jsonl path or run id")) -> None:
+    """Validate the audit log's hash chain."""
+    from stlc.audit import verify
+    from stlc.runner import RUNS_ROOT
+
+    path = Path(target)
+    if not path.exists():
+        path = RUNS_ROOT / target / "audit.jsonl"
+    result = verify(path)
+    if result.ok:
+        console.print(f"[green]OK[/] {result.records} records, hash chain intact ({path})")
+        return
+    console.print(f"[red]FAILED[/] {path}")
+    for e in result.errors:
+        console.print(f"  {e}")
+    raise typer.Exit(1)
+
+
+@llm_app.command("author-fixtures")
+def llm_author_fixtures() -> None:
+    """Write the hand-authored analyse/design replay fixtures for the current snapshots."""
+    from stlc.agents.hand_authored import author_fixtures
+
+    for path in author_fixtures():
+        console.print(f"wrote {path}")
+
+
 if __name__ == "__main__":
     app()

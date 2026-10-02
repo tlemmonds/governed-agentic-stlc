@@ -1,0 +1,681 @@
+"""The deterministic hub: a LangGraph state machine is the ONLY router.
+
+Agents never call each other; every node returns typed updates to the hub. Each node is
+wrapped so it emits node_started / node_finished / node_failed events, and any exception
+fails the run CLOSED (status ``failed_closed``) and routes to publish_report, so even a
+halted run leaves a bundle and an audit trail. Human checkpoints use ``interrupt``; the
+runner answers them through a HumanGate and resumes from the persisted checkpoint.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.errors import GraphInterrupt
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from stlc.agents import analyse as analyse_agent
+from stlc.agents import design as design_agent
+from stlc.audit import AuditLog, sha256_json
+from stlc.brd import check_rules_against_brd, ingest
+from stlc.brd.requirements import BrdDocument
+from stlc.config import Rules, default_rules
+from stlc.coverage.engine import CoverageEngine
+from stlc.coverage.model import ParameterModel, load_model
+from stlc.execution.backend import ExecutionBackend
+from stlc.execution.reconcile import reconcile as reconcile_all
+from stlc.gating import load_gating, provisional_gate, target_strength
+from stlc.generation_checks import MAX_ATTEMPTS, check_design
+from stlc.hitl import (
+    DecisionStore,
+    HumanDecision,
+    QuestionAnswer,
+    ReviewAnswer,
+    SignoffAnswer,
+    edit_rate,
+    is_human,
+    model_edit_rate,
+    now,
+    select_question,
+    unified_diff,
+)
+from stlc.llm_gateway import LLMSettings, call_llm
+from stlc.report.render import BUNDLE_SCHEMA_VERSION, render_file
+from stlc.scenarios import ScenarioRegistry, build_scenarios
+from stlc.state import BrdRef, PipelineState, ProposedCase
+
+MAX_GAP_LOOPS = 3
+
+
+@dataclass
+class Deps:
+    """Everything a node needs that is not state. Injected; never checkpointed."""
+
+    audit: AuditLog
+    llm: LLMSettings
+    backend: ExecutionBackend
+    engine: CoverageEngine
+    decisions: DecisionStore
+    registry: ScenarioRegistry
+    run_dir: Path
+
+
+class FailClosed(Exception):
+    """Raised by a node to stop the run with a recorded reason."""
+
+
+def _jsonable(obj: Any) -> Any:
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump(mode="json")
+    if isinstance(obj, dict):
+        return {k: _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple):
+        return [_jsonable(v) for v in obj]
+    return obj
+
+
+def _interrupt_kind(exc: GraphInterrupt) -> tuple[str | None, str | None]:
+    try:
+        value = exc.args[0][0].value
+        return value.get("kind"), sha256_json(value)
+    except (IndexError, AttributeError, TypeError):
+        return None, None
+
+
+NodeFn = Callable[[PipelineState, Deps], dict[str, Any]]
+
+
+def node(name: str) -> Callable[[NodeFn], Callable]:
+    """Wrap a node: emit lifecycle events and convert any failure into a closed run."""
+
+    def deco(fn: NodeFn) -> Callable:
+        def wrapped(state: PipelineState, config: RunnableConfig) -> dict[str, Any]:
+            deps: Deps = config["configurable"]["deps"]
+            deps.audit.append(name, "system", event="node_started")
+            try:
+                update = fn(state, deps) or {}
+            except GraphInterrupt as exc:
+                kind, phash = _interrupt_kind(exc)
+                deps.audit.append(
+                    name, "system", event="hitl_requested", input_hash=phash, detail={"kind": kind}
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - every failure must fail closed
+                reason = f"{name}: {type(exc).__name__}: {exc}"
+                deps.audit.append(name, "system", event="node_failed", detail={"error": reason})
+                return {"status": "failed_closed", "halt_reason": reason}
+            deps.audit.append(
+                name, "system", event="node_finished", output_hash=sha256_json(_jsonable(update))
+            )
+            return update
+
+        wrapped.__name__ = name
+        return wrapped
+
+    return deco
+
+
+def _brd(state: PipelineState) -> BrdDocument:
+    brd = ingest(state.brd.spec_version)
+    if brd.sha256 != state.brd.sha256:
+        raise FailClosed("BRD snapshot changed during the run")
+    return brd
+
+
+def _rules(state: PipelineState) -> Rules:
+    return default_rules().with_overrides(state.rules_overrides)
+
+
+# --- Nodes -----------------------------------------------------------------------------------
+
+
+@node("ingest_brd")
+def ingest_brd(state: PipelineState, deps: Deps) -> dict:
+    brd = ingest(state.spec_version)
+    drift = check_rules_against_brd(brd, default_rules())
+    model = load_model()
+    t = target_strength(model.requirements, load_gating())
+    deps.audit.append(
+        "ingest_brd",
+        "system",
+        output_hash=brd.sha256,
+        brd_ids=brd.ids(),
+        detail={
+            "spec_version": brd.spec_version,
+            "brd_version": brd.version,
+            "sha256": brd.sha256,
+            "requirements": len(brd.requirements),
+            "in_scope": sum(r.in_scope for r in brd.requirements.values()),
+            "rules_drift": [d.model_dump() for d in drift],
+            "model": model.name,
+            "model_fingerprint": model.fingerprint(),
+            "target_strength": t,
+        },
+    )
+    ref = BrdRef(spec_version=brd.spec_version, version=brd.version, sha256=brd.sha256)
+    return {"brd": ref, "model": model, "target_t": t}
+
+
+@node("analyse")
+def analyse(state: PipelineState, deps: Deps) -> dict:
+    brd = _brd(state)
+    prompt = analyse_agent.build_prompt(brd, state.model)
+    result, _ = call_llm(
+        analyse_agent.TASK,
+        analyse_agent.SYSTEM,
+        prompt,
+        analyse_agent.Analysis,
+        deps.llm,
+        deps.audit,
+        brd_ids=[r.id for r in brd.requirements.values() if r.in_scope],
+    )
+    unknown = sorted(
+        {
+            rid
+            for a in result.ambiguities
+            for rid in a.requirement_ids
+            if rid not in brd.requirements
+        }
+        | {
+            t.requirement_id
+            for t in result.testable_items
+            if t.requirement_id not in brd.requirements
+        }
+    )
+    if unknown:
+        raise FailClosed(f"analysis cites requirement IDs not in the BRD: {unknown}")
+    return {"analysis": result}
+
+
+@node("hitl_1")
+def hitl_1(state: PipelineState, deps: Deps) -> dict:
+    q = select_question(default_rules(), state.analysis.ambiguities if state.analysis else [])
+    if q is None:
+        return {}
+    stored = deps.decisions.get(q.id)
+    if stored:
+        deps.audit.append(
+            "hitl_1",
+            f"human:{stored.decided_by}",
+            event="hitl_resolved",
+            brd_ids=q.requirement_ids,
+            human_decision={**stored.model_dump(), "reused_from_decisions_file": True},
+        )
+        return {"question": q, "clarification": stored, "rules_overrides": stored.applies}
+
+    ans = QuestionAnswer.model_validate(interrupt({"kind": "question", "question": q.model_dump()}))
+    if not is_human(ans.actor):
+        raise FailClosed("a clarifying question can only be answered by a named human")
+    if q.options and ans.answer not in {o.value for o in q.options}:
+        raise FailClosed(f"answer {ans.answer!r} is not one of the offered options")
+    decision = HumanDecision(
+        question_id=q.id,
+        answer=ans.answer,
+        statement=ans.statement or ans.answer,
+        decided_by=ans.actor.removeprefix("human:"),
+        decided_at=now(),
+        source=f"hitl_1 run {state.run_id}",
+        applies={q.resolves: ans.answer} if q.resolves else {},
+    )
+    deps.decisions.put(decision)
+    deps.audit.append(
+        "hitl_1",
+        ans.actor,
+        event="hitl_resolved",
+        brd_ids=q.requirement_ids,
+        human_decision=decision.model_dump(),
+    )
+    return {"question": q, "clarification": decision, "rules_overrides": decision.applies}
+
+
+@node("design")
+def design(state: PipelineState, deps: Deps) -> dict:
+    attempt = state.design_attempts + 1
+    feedback = None
+    if state.check_reports and not state.check_reports[-1].passed:
+        feedback = state.check_reports[-1].problems
+        deps.audit.append("design", "system", event="retry", detail={"attempt": attempt})
+    brd = _brd(state)
+    clar = state.clarification.statement if state.clarification else None
+    prompt = design_agent.build_prompt(brd, state.model, clar, feedback)
+    result, _ = call_llm(
+        design_agent.TASK,
+        design_agent.SYSTEM,
+        prompt,
+        design_agent.TestDesign,
+        deps.llm,
+        deps.audit,
+        brd_ids=list(state.model.requirements),
+    )
+    return {"design": result, "design_attempts": attempt}
+
+
+@node("generation_checks")
+def generation_checks(state: PipelineState, deps: Deps) -> dict:
+    report = check_design(state.design, _brd(state), state.model, state.design_attempts)
+    deps.audit.append(
+        "generation_checks",
+        "system",
+        detail=report.model_dump(),
+        output_hash=sha256_json(report.model_dump()),
+    )
+    update: dict[str, Any] = {"check_reports": [*state.check_reports, report]}
+    if report.passed:
+        update["proposed"] = [
+            ProposedCase(case=dc.as_case(), covers=dc.covers, intent=dc.intent, origin="design")
+            for dc in state.design.cases
+        ]
+    elif state.design_attempts >= MAX_ATTEMPTS:
+        update["status"] = "failed_closed"
+        update["halt_reason"] = (
+            f"generation checks failed {MAX_ATTEMPTS} times; first problems: "
+            + "; ".join(report.problems[:3])
+        )
+    return update
+
+
+@node("coverage_analysis")
+def coverage_analysis(state: PipelineState, deps: Deps) -> dict:
+    cases = [p.case for p in state.proposed]
+    coverage = dict(state.coverage)
+    for t in sorted({2, state.target_t}):
+        rep = deps.engine.measure(state.model, cases, t)
+        prev = coverage.get(f"t{t}", {})
+        coverage[f"t{t}"] = {
+            "before": prev.get("before", rep.model_dump(mode="json")),
+            "after": rep.model_dump(mode="json"),
+        }
+    deps.audit.append(
+        "coverage_analysis",
+        "system",
+        tool_calls=[{"engine": deps.engine.name}],
+        detail={
+            k: {
+                "before": v["before"]["covered"],
+                "after": v["after"]["covered"],
+                "total": v["after"]["total"],
+            }
+            for k, v in coverage.items()
+        },
+    )
+    return {"coverage": coverage}
+
+
+@node("gap_fill")
+def gap_fill(state: PipelineState, deps: Deps) -> dict:
+    new = deps.engine.fill(state.model, [p.case for p in state.proposed], state.target_t)
+    deps.audit.append(
+        "gap_fill",
+        "system",
+        event="tool_call",
+        tool_calls=[{"engine": deps.engine.name, "t": state.target_t, "added": len(new)}],
+    )
+    added = [
+        ProposedCase(
+            case=c,
+            covers=[],
+            intent=f"gap-fill: closes t={state.target_t} tuples",
+            origin="gap_fill",
+        )
+        for c in new
+    ]
+    loops = state.gap_loops + 1 if new else MAX_GAP_LOOPS
+    return {"proposed": [*state.proposed, *added], "gap_loops": loops}
+
+
+def _write(path: Path, text: str) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+@node("hitl_2a")
+def hitl_2a(state: PipelineState, deps: Deps) -> dict:
+    proposed = [p.model_dump() for p in state.proposed]
+    params = {k: list(v) for k, v in state.model.parameters.items()}
+    cov = "; ".join(
+        f"{k}: {v['before']['covered']}/{v['before']['total']} -> "
+        f"{v['after']['covered']}/{v['after']['total']}"
+        for k, v in state.coverage.items()
+    )
+    summary = (
+        f"{len(proposed)} cases ({sum(p['origin'] == 'design' for p in proposed)} designed, "
+        f"{sum(p['origin'] == 'gap_fill' for p in proposed)} gap-fill). Coverage {cov}."
+    )
+    ans = ReviewAnswer.model_validate(
+        interrupt(
+            {
+                "kind": "review",
+                "summary": summary,
+                "cases": proposed,
+                "model_parameters": params,
+                "coverage": state.coverage,
+            }
+        )
+    )
+    hitl_dir = deps.run_dir / "hitl"
+    review: dict[str, Any] = {
+        "decision": ans.decision,
+        "actor": ans.actor,
+        "human": is_human(ans.actor),
+        "reason": ans.reason,
+        "at": now(),
+        "proposed_path": _write(hitl_dir / "2a_proposed.json", json.dumps(proposed, indent=2)),
+        "proposed_hash": sha256_json(proposed),
+    }
+    update: dict[str, Any] = {}
+    if ans.decision == "reject":
+        update = {
+            "status": "rejected",
+            "halt_reason": f"test set rejected by {ans.actor}: {ans.reason}",
+        }
+        approved_cases, model = [], state.model
+    elif ans.decision == "approve":
+        approved_cases, model = list(state.proposed), state.model
+    else:
+        new_params = ans.model_parameters or params
+        model = ParameterModel(
+            name=state.model.name,
+            parameters={k: tuple(v) for k, v in new_params.items()},
+            constraints=state.model.constraints,
+            requirements=state.model.requirements,
+            default_strength=state.model.default_strength,
+        )
+        before_keys = {json.dumps(p.case, sort_keys=True) for p in state.proposed}
+        approved_cases = []
+        for raw in ans.cases or []:
+            pc = ProposedCase.model_validate(raw)
+            if json.dumps(pc.case, sort_keys=True) not in before_keys:
+                pc = pc.model_copy(update={"origin": "human_edit"})
+            problems = model.validate_case(pc.case)
+            if problems:
+                raise FailClosed(f"edited case {pc.case} is invalid: {problems}")
+            approved_cases.append(pc)
+        approved = [p.model_dump() for p in approved_cases]
+        review["cases_diff_path"] = _write(
+            hitl_dir / "2a_cases.diff", unified_diff(proposed, approved, "cases")
+        )
+        review["model_diff_path"] = _write(
+            hitl_dir / "2a_model.diff",
+            unified_diff([params], [{k: list(v) for k, v in model.parameters.items()}], "model"),
+        )
+    approved = [p.model_dump() for p in approved_cases]
+    review["approved_path"] = _write(hitl_dir / "2a_approved.json", json.dumps(approved, indent=2))
+    review["approved_hash"] = sha256_json(approved)
+    review["edit_rate_cases"] = edit_rate(proposed, approved) if ans.decision != "reject" else None
+    review["edit_rate_model"] = model_edit_rate(
+        params, {k: list(v) for k, v in model.parameters.items()}
+    )
+    coverage = dict(state.coverage)
+    if approved_cases:
+        for t in sorted({2, state.target_t}):
+            rep = deps.engine.measure(model, [p.case for p in approved_cases], t)
+            coverage[f"t{t}"] = {
+                **coverage.get(f"t{t}", {}),
+                "approved": rep.model_dump(mode="json"),
+            }
+    deps.audit.append(
+        "hitl_2a",
+        ans.actor,
+        event="hitl_resolved",
+        human_decision=review,
+        input_hash=review["proposed_hash"],
+        output_hash=review["approved_hash"],
+    )
+    return {
+        **update,
+        "review": review,
+        "approved": approved_cases,
+        "model": model,
+        "coverage": coverage,
+    }
+
+
+@node("build_scenarios")
+def build_scenarios_node(state: PipelineState, deps: Deps) -> dict:
+    brd = _brd(state)
+    cases = [(p.case, p.covers, p.origin) for p in state.approved]
+    scenarios = build_scenarios(cases, brd, _rules(state), deps.registry)
+    deps.registry.save()
+    deps.audit.append(
+        "build_scenarios",
+        "system",
+        output_hash=sha256_json([s.model_dump(mode="json") for s in scenarios]),
+        brd_ids=sorted({r for s in scenarios for r in s.covers}),
+        detail={
+            "scenarios": len(scenarios),
+            "undetermined": [s.id for s in scenarios if s.expected_status == "undetermined"],
+            "rules_overrides": state.rules_overrides,
+        },
+    )
+    return {"scenarios": scenarios}
+
+
+@node("execute")
+def execute(state: PipelineState, deps: Deps) -> dict:
+    obs = deps.backend.execute(state.scenarios, deps.run_dir)
+    deps.audit.append(
+        "execute",
+        "system",
+        event="tool_call",
+        tool_calls=[
+            {
+                "backend": deps.backend.name,
+                "mode": deps.backend.mode,
+                "scenarios": len(state.scenarios),
+                "observations": len(obs),
+                "missing": sum(o.status == "missing" for o in obs),
+                "errors": sum(o.status == "error" for o in obs),
+            }
+        ],
+        output_hash=sha256_json([o.model_dump(mode="json") for o in obs]),
+    )
+    return {"observations": obs}
+
+
+@node("reconcile")
+def reconcile(state: PipelineState, deps: Deps) -> dict:
+    recs = reconcile_all(state.scenarios, state.observations)
+    counts: dict[str, int] = {}
+    for r in recs:
+        counts[r.status] = counts.get(r.status, 0) + 1
+    deps.audit.append("reconcile", "system", detail={"status_counts": counts})
+    return {"reconciliation": recs}
+
+
+@node("classify_failures")
+def classify_failures(state: PipelineState, deps: Deps) -> dict:
+    deps.audit.append(
+        "classify_failures", "system", detail={"note": "classification lands in Phase 5"}
+    )
+    return {}
+
+
+@node("build_rtm")
+def build_rtm(state: PipelineState, deps: Deps) -> dict:
+    deps.audit.append("build_rtm", "system", detail={"note": "RTM lands in Phase 5"})
+    return {}
+
+
+@node("confidence_gate")
+def confidence_gate(state: PipelineState, deps: Deps) -> dict:
+    gate = provisional_gate(state.reconciliation, bool(state.review and state.review["human"]))
+    deps.audit.append("confidence_gate", "system", event="gate_result", detail=gate.model_dump())
+    return {"gate": gate}
+
+
+@node("verdict")
+def verdict(state: PipelineState, deps: Deps) -> dict:
+    deps.audit.append("verdict", "system", detail={"proposed": state.gate.verdict})
+    return {}
+
+
+@node("hitl_2b")
+def hitl_2b(state: PipelineState, deps: Deps) -> dict:
+    gate = state.gate
+    summary = f"Proposed verdict {gate.verdict}. " + " ".join(gate.reasons)
+    ans = SignoffAnswer.model_validate(
+        interrupt(
+            {
+                "kind": "signoff",
+                "verdict": gate.verdict,
+                "summary": summary,
+                "gate": gate.model_dump(),
+                "attestation_required": [],
+            }
+        )
+    )
+    if ans.decision == "override" and (not ans.reason or not ans.override_verdict):
+        raise FailClosed("an override needs a verdict and a recorded reason")
+    if ans.decision == "override" and not is_human(ans.actor):
+        raise FailClosed("only a named human can override the verdict")
+    final = ans.override_verdict if ans.decision == "override" else gate.verdict
+    signoff = {
+        **ans.model_dump(),
+        "human": is_human(ans.actor),
+        "proposed": gate.verdict,
+        "final": final,
+        "at": now(),
+    }
+    deps.audit.append("hitl_2b", ans.actor, event="hitl_resolved", human_decision=signoff)
+    return {"signoff": signoff, "final_verdict": final}
+
+
+def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
+    """The single data source for the static report and the future web console."""
+    events = [
+        r.model_dump(mode="json", include={"seq", "ts", "event", "step", "actor"})
+        for r in deps.audit.records()
+    ]
+    signoff = state.signoff or {}
+    return {
+        "schema_version": BUNDLE_SCHEMA_VERSION,
+        "run": {
+            "run_id": state.run_id,
+            "status": "complete" if state.status == "running" else state.status,
+            "halt_reason": state.halt_reason,
+            "brd": state.brd.model_dump() if state.brd else None,
+            "rules_overrides": state.rules_overrides,
+            "metadata": {},  # filled by the runner (presenter-only, outside the graph)
+        },
+        "verdict": {
+            "proposed": state.gate.verdict if state.gate else None,
+            "final": state.final_verdict,
+            "provisional": state.gate.provisional if state.gate else None,
+            "signed_by": signoff.get("actor"),
+            "human_signed": bool(signoff.get("human")),
+            "override_reason": signoff.get("reason")
+            if signoff.get("decision") == "override"
+            else None,
+        },
+        "gate": state.gate.model_dump(mode="json") if state.gate else None,
+        "clarification": state.clarification.model_dump() if state.clarification else None,
+        "open_questions": [
+            a.model_dump() for a in (state.analysis.ambiguities if state.analysis else [])
+        ],
+        "generation_checks": [c.model_dump() for c in state.check_reports],
+        "coverage": state.coverage,
+        "review": state.review,
+        "scenarios": [s.model_dump(mode="json") for s in state.scenarios],
+        "observations": [o.model_dump(mode="json") for o in state.observations],
+        "reconciliation": [r.model_dump(mode="json") for r in state.reconciliation],
+        "audit_excerpt": events[-60:],
+    }
+
+
+@node("publish_report")
+def publish_report(state: PipelineState, deps: Deps) -> dict:
+    bundle = build_bundle(state, deps)
+    bundle_path = deps.run_dir / "bundle.json"
+    bundle_path.write_text(json.dumps(bundle, indent=2, default=str) + "\n", encoding="utf-8")
+    html_path = render_file(bundle_path)
+    deps.audit.append(
+        "publish_report",
+        "system",
+        output_hash=sha256_json(bundle),
+        detail={"bundle": str(bundle_path), "html": str(html_path)},
+    )
+    update: dict[str, Any] = {"report": {"bundle": str(bundle_path), "html": str(html_path)}}
+    if state.status == "running":
+        update["status"] = "complete"
+    return update
+
+
+# --- Wiring ------------------------------------------------------------------------------------
+
+
+def _ok(next_node: str) -> Callable[[PipelineState], str]:
+    def route(s: PipelineState) -> str:
+        return next_node if s.status == "running" else "publish_report"
+
+    return route
+
+
+def _after_checks(s: PipelineState) -> str:
+    if s.status != "running":
+        return "publish_report"
+    return "coverage_analysis" if s.check_reports[-1].passed else "design"
+
+
+def _after_coverage(s: PipelineState) -> str:
+    if s.status != "running":
+        return "publish_report"
+    complete = all(v["after"]["covered"] == v["after"]["total"] for v in s.coverage.values())
+    return "hitl_2a" if complete or s.gap_loops >= MAX_GAP_LOOPS else "gap_fill"
+
+
+ORDER = [
+    ("ingest_brd", ingest_brd),
+    ("analyse", analyse),
+    ("hitl_1", hitl_1),
+    ("design", design),
+    ("generation_checks", generation_checks),
+    ("coverage_analysis", coverage_analysis),
+    ("gap_fill", gap_fill),
+    ("hitl_2a", hitl_2a),
+    ("build_scenarios", build_scenarios_node),
+    ("execute", execute),
+    ("reconcile", reconcile),
+    ("classify_failures", classify_failures),
+    ("build_rtm", build_rtm),
+    ("confidence_gate", confidence_gate),
+    ("verdict", verdict),
+    ("hitl_2b", hitl_2b),
+    ("publish_report", publish_report),
+]
+
+
+def build_graph(checkpointer=None):
+    g = StateGraph(PipelineState)
+    for name, fn in ORDER:
+        g.add_node(name, fn)
+    g.add_edge(START, "ingest_brd")
+    linear = ["ingest_brd", "analyse", "hitl_1", "design"]
+    for a, b in zip(linear, linear[1:], strict=False):
+        g.add_conditional_edges(a, _ok(b))
+    g.add_conditional_edges("design", _ok("generation_checks"))
+    g.add_conditional_edges("generation_checks", _after_checks)
+    g.add_conditional_edges("coverage_analysis", _after_coverage)
+    g.add_conditional_edges("gap_fill", _ok("coverage_analysis"))
+    tail = [
+        "hitl_2a",
+        "build_scenarios",
+        "execute",
+        "reconcile",
+        "classify_failures",
+        "build_rtm",
+        "confidence_gate",
+        "verdict",
+        "hitl_2b",
+        "publish_report",
+    ]
+    for a, b in zip(tail, tail[1:], strict=False):
+        g.add_conditional_edges(a, _ok(b))
+    g.add_edge("publish_report", END)
+    return g.compile(checkpointer=checkpointer)

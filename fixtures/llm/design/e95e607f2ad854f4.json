@@ -1,0 +1,397 @@
+{
+  "task": "design",
+  "prompt_hash": "e95e607f2ad854f410b6dfe2c1932a8f902a0d31b3b3fdeb1ca573c484bb9c62",
+  "provenance": "hand-authored",
+  "model": null,
+  "note": "Hand-authored by the pipeline builder (Claude Code session, no ANTHROPIC_API_KEY at build time). Not model output. Re-record with LLM_PROVIDER=record.",
+  "created_at": "2026-10-02T17:59:17+00:00",
+  "output": {
+    "cases": [
+      {
+        "intent": "Income exactly at the minimum is not a hard stop",
+        "covers": [
+          "NEG-01"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "24000"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Income one cent below the minimum",
+        "covers": [
+          "NEG-02"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "23999.99"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Credit score exactly at the floor",
+        "covers": [
+          "NEG-03"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "580"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Credit score one below the floor",
+        "covers": [
+          "NEG-04"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "579"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "DTI exactly at the ceiling",
+        "covers": [
+          "NEG-05"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "eq_0.45"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "DTI above the ceiling",
+        "covers": [
+          "NEG-06"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "gt_0.45"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Requested one cent above the eligibility cap",
+        "covers": [
+          "NEG-09"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "cap_plus_0.01"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Fractional cap is floored to the dollar",
+        "covers": [
+          "NEG-10"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "40001"
+          },
+          {
+            "name": "score",
+            "value": "760"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "cap_plus_0.01"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Tier A boundary: score 720, requested at the cap",
+        "covers": [
+          "BR-07",
+          "NEG-12"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "720"
+          },
+          {
+            "name": "dti_class",
+            "value": "le_0.36"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "exactly_cap"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Tier B boundary at DTI 0.45",
+        "covers": [
+          "NEG-15"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "660"
+          },
+          {
+            "name": "dti_class",
+            "value": "eq_0.45"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Tier C just below the tier B score",
+        "covers": [
+          "NEG-16"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "48000"
+          },
+          {
+            "name": "score",
+            "value": "659"
+          },
+          {
+            "name": "dti_class",
+            "value": "eq_0.45"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "within"
+          },
+          {
+            "name": "bank_verified",
+            "value": "yes"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      },
+      {
+        "intent": "Unverified bank requests more information",
+        "covers": [
+          "BR-02"
+        ],
+        "params": [
+          {
+            "name": "income",
+            "value": "N/A"
+          },
+          {
+            "name": "score",
+            "value": "N/A"
+          },
+          {
+            "name": "dti_class",
+            "value": "N/A"
+          },
+          {
+            "name": "requested_vs_cap",
+            "value": "N/A"
+          },
+          {
+            "name": "bank_verified",
+            "value": "no"
+          },
+          {
+            "name": "inputs_complete",
+            "value": "yes"
+          }
+        ]
+      }
+    ]
+  }
+}

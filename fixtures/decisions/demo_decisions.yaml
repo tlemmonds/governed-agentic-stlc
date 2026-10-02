@@ -1,0 +1,12 @@
+# Human decisions used by CI/replay runs (--decisions fixtures/decisions/demo_decisions.yaml).
+# Each entry is a real owner decision, cited by its docs/DECISIONS.md number. The live demo
+# uses decisions/human_decisions.yaml instead, so HITL-1 is asked on stage.
+decisions:
+  Q-FR-S8-payment-equals-interest:
+    answer: reject
+    statement: "Rejected: a payment must exceed accrued interest"
+    decided_by: Todd Lemmonds
+    decided_at: "2026-10-02"
+    source: "owner decision D6 (docs/DECISIONS.md)"
+    applies:
+      PAYMENT_EQUAL_TO_INTEREST: reject
