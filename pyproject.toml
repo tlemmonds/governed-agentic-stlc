@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "governed-agentic-stlc"
+version = "0.1.0"
+description = "Governed multi-agent STLC pipeline with scenario confidence gating (EverDemo AUT, TestMu AI execution)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = [
+  "pydantic>=2.6",
+  "langgraph>=0.2",
+  "anthropic>=0.40",
+  "httpx>=0.27",
+  "pyyaml>=6.0",
+  "beautifulsoup4>=4.12",
+  "rich>=13.7",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+# Covaric is the primary CoverageEngine; the built-in fallback runs without it.
+# Local dev: pip install -e ../covaric
+covaric = ["covaric @ git+https://github.com/tlemmonds/covaric.git"]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+stlc = "stlc.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["live: requires network / live AUT (deselected by default)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
