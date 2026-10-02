@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from bs4 import BeautifulSoup, Tag
 
-from stlc.brd.fetch import load_snapshot, sha256_text
+from stlc.brd.fetch import brd_version, load_snapshot, resolve_version, sha256_text
 from stlc.brd.requirements import (
     BrdDocument,
     Persona,
@@ -123,7 +123,7 @@ def _parse_tiers(soup: BeautifulSoup) -> tuple[dict[str, Decimal | str], ...]:
 
 def parse_brd(
     html: str,
-    spec_version: str = "v1.0",
+    spec_version: str = "adhoc",
     rules: Rules | None = None,
     scope: Scope | None = None,
 ) -> BrdDocument:
@@ -134,14 +134,11 @@ def parse_brd(
 
     reqs = apply_scope(_parse_requirements(soup), scope)
     title = _clean(soup.title.get_text()) if soup.title else "BRD"
-    version_match = re.search(r"Version\s*</?\w*[^>]*>?\s*([\d.]+)", html) or re.search(
-        r"BRD v([\d.]+)", html
-    )
     neg_count = re.search(r"·\s*(\d+)\s*criteria", html)
 
     return BrdDocument(
         title=title,
-        version=version_match.group(1) if version_match else "unknown",
+        version=brd_version(html),
         spec_version=spec_version,
         sha256=sha256_text(html),
         requirements=reqs,
@@ -153,6 +150,7 @@ def parse_brd(
     )
 
 
-def ingest(spec_version: str = "v1.0", rules: Rules | None = None) -> BrdDocument:
-    """Load the cached snapshot for ``spec_version`` and parse it."""
-    return parse_brd(load_snapshot(spec_version), spec_version=spec_version, rules=rules)
+def ingest(spec_version: str = "current", rules: Rules | None = None) -> BrdDocument:
+    """Load the cached snapshot for ``spec_version`` (a label or ``current``) and parse it."""
+    label = resolve_version(spec_version)
+    return parse_brd(load_snapshot(label), spec_version=label, rules=rules)

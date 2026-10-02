@@ -1,0 +1,39 @@
+# Seed combinatorial parameter model for the underwriting decision (kickoff spec §6).
+# The analyse step may propose changes; a human approves the final model at hitl_2a.
+#
+# RFAI dominance (decision D2.5): an incomplete application or an unverified bank makes every
+# other parameter irrelevant. Those parameters take the value "N/A" exactly when the gate is
+# closed. Every invalid PAIR is written as an explicit two-parameter constraint, so that a
+# partial-assignment coverage denominator (Covaric) equals the exact one (fallback).
+
+name: underwriting
+requirements: [BR-01, BR-02, BR-03, BR-04, BR-05, BR-06, BR-07, AC-01,
+               NEG-01, NEG-02, NEG-03, NEG-04, NEG-05, NEG-06, NEG-09, NEG-10,
+               NEG-12, NEG-13, NEG-14, NEG-15, NEG-16]
+default_strength: 2
+
+parameters:
+  # mid = 48,000: income / 12 is a whole number, so an exact DTI of 0.45 is reachable in cents
+  # and evaluates identically in the AUT's binary floating point.
+  income: ["23999.99", "24000", "48000", "40001"]
+  score: ["579", "580", "659", "660", "719", "720", "760"]
+  dti_class: ["le_0.36", "0.36_to_0.45", "eq_0.45", "gt_0.45"]
+  requested_vs_cap: ["within", "exactly_cap", "cap_plus_0.01"]
+  bank_verified: ["yes", "no"]
+  inputs_complete: ["yes", "one_missing"]
+
+# Parameters that become "N/A" when the RFAI gate is closed.
+gate:
+  gated: [income, score, dti_class, requested_vs_cap]
+  na_value: "N/A"
+  # BR-01 first: a missing input makes bank verification irrelevant too.
+  inputs_param: inputs_complete
+  inputs_open: "yes"
+  bank_param: bank_verified
+  bank_open: "yes"
+
+# Combinations that cannot be materialized: DTI exactly 0.45 needs debt = 0.0375 x income in
+# whole cents, which 23,999.99 and 40,001 do not allow.
+forbidden:
+  - {income: "23999.99", dti_class: "eq_0.45"}
+  - {income: "40001", dti_class: "eq_0.45"}

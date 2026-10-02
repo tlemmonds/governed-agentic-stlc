@@ -1,0 +1,18 @@
+{
+  "description": "A typical hand-designed boundary set: one case per BRD underwriting criterion. Stand-in for the design step's proposal until Phase 3 wires the graph.",
+  "model": "underwriting",
+  "cases": [
+    {"covers": ["NEG-01"], "case": {"income": "24000", "score": "760", "dti_class": "le_0.36", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-02"], "case": {"income": "23999.99", "score": "760", "dti_class": "le_0.36", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-03"], "case": {"income": "48000", "score": "580", "dti_class": "le_0.36", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-04"], "case": {"income": "48000", "score": "579", "dti_class": "le_0.36", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-05"], "case": {"income": "48000", "score": "760", "dti_class": "eq_0.45", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-06"], "case": {"income": "48000", "score": "760", "dti_class": "gt_0.45", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-09"], "case": {"income": "48000", "score": "760", "dti_class": "le_0.36", "requested_vs_cap": "cap_plus_0.01", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-10"], "case": {"income": "40001", "score": "760", "dti_class": "le_0.36", "requested_vs_cap": "cap_plus_0.01", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["BR-07", "NEG-12"], "case": {"income": "48000", "score": "720", "dti_class": "le_0.36", "requested_vs_cap": "exactly_cap", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-15"], "case": {"income": "48000", "score": "660", "dti_class": "eq_0.45", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["NEG-16"], "case": {"income": "48000", "score": "659", "dti_class": "eq_0.45", "requested_vs_cap": "within", "bank_verified": "yes", "inputs_complete": "yes"}},
+    {"covers": ["BR-02"], "case": {"income": "N/A", "score": "N/A", "dti_class": "N/A", "requested_vs_cap": "N/A", "bank_verified": "no", "inputs_complete": "yes"}}
+  ]
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from stlc.brd import check_rules_against_brd, ingest
-from stlc.brd.fetch import load_snapshot, make_pre_correction
+from stlc.brd.fetch import load_snapshot
 
 M = Decimal
 
@@ -66,10 +66,6 @@ def test_pre_correction_variant_states_142_41_and_has_no_12c():
     assert set(brd.requirements) == set(v1.requirements)
     changed = [r for r in brd.requirements if brd.requirements[r].text != v1.requirements[r].text]
     assert changed == ["NEG-38"]
-
-
-def test_pre_correction_fixture_is_derived_from_the_v1_snapshot():
-    assert make_pre_correction(load_snapshot("v1.0")) == load_snapshot("pre_correction")
 
 
 def test_decided_criteria_are_flagged():
