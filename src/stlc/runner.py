@@ -87,6 +87,12 @@ class RunConfig(BaseModel):
     decisions_path: str = str(DECISIONS_PATH)
     registry_path: str = str(REGISTRY_PATH)
     engine: str = "covaric"
+    aut_base_url: str | None = None  # live only; defaults to AUT_BASE_URL
+    api_runner: Literal["hyperexecute", "local"] = "hyperexecute"
+    ui: bool = True
+    browsers: list[str] = Field(default_factory=lambda: ["chrome", "webkit"])
+    concurrency: int = 10
+    ui_action_timeout_ms: int = 3000
     metadata: dict[str, Any] = Field(default_factory=dict)  # presenter-only, never in graph
 
 
@@ -111,7 +117,17 @@ def _backend(cfg: RunConfig) -> ExecutionBackend:
         if not cfg.fixture_set:
             raise ValueError("replay mode needs a fixture set")
         return ReplayBackend(cfg.fixture_set, Path(cfg.replay_root))
-    raise NotImplementedError("live execution backend lands in Phase 4")
+    from stlc.aut.client import aut_base_url
+    from stlc.execution.live import LiveBackend
+
+    return LiveBackend(
+        cfg.aut_base_url or aut_base_url(),
+        api_runner=cfg.api_runner,
+        ui=cfg.ui,
+        browsers=tuple(cfg.browsers),
+        concurrency=cfg.concurrency,
+        ui_action_timeout_ms=cfg.ui_action_timeout_ms,
+    )
 
 
 def _deps(cfg: RunConfig, run_dir: Path, audit: AuditLog) -> Deps:

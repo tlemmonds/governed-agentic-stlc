@@ -7,7 +7,7 @@ graph never learns which AUT bug preset or fixture set is behind them.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +29,7 @@ class Observation(BaseModel):
     engine: str | None = None  # "kane", "playwright", "hyperexecute", "http"
     source: Literal["live", "replay"]
     ref: str | None = None  # fixture path, Kane session, HyperExecute job/task id
+    raw: dict[str, Any] = Field(default_factory=dict)  # redacted raw evidence (responses)
 
 
 @runtime_checkable

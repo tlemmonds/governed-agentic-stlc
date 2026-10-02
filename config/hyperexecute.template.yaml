@@ -1,0 +1,51 @@
+# Rendered per run by stlc.execution.hyperexecute_adapter (decision D2.1). Placeholders are
+# brace-wrapped names. Credentials are NOT here: the CLI reads LT_USERNAME / LT_ACCESS_KEY from the
+# environment (vendor patch 0002), and VMs need none (UI exports launch local engines).
+version: 0.1
+globalTimeout: 90
+testSuiteTimeout: 90
+testSuiteStep: 90
+
+runson: linux
+autosplit: true
+scenarioCommandStatusOnly: true
+retryOnFailure: true
+maxRetries: {max_retries}
+concurrency: {concurrency}
+
+env:
+  AUT_BASE_URL: {aut_base_url}
+  PYTHONPATH: src
+  TESTMU_HEADLESS: "true"
+  TESTMU_ACTION_TIMEOUT_MS: "{ui_action_timeout_ms}"
+
+cacheKey: '{{{{ checksum "requirements.txt" }}}}'
+cacheDirectories:
+  - .pip_cache
+  - ~/.cache/ms-playwright
+
+pre:
+  - mkdir -p reports
+  - pip install --cache-dir .pip_cache -r requirements.txt
+  - python -m playwright install --with-deps {engines}
+
+runtime:
+  language: python
+  version: "3.11"
+
+testDiscovery:
+  type: raw
+  mode: dynamic
+  command: cat reports/pytest_selection.txt
+
+testRunnerCommand: python -m stlc.execution.he_task "$test"
+
+mergeArtifacts: true
+uploadArtefacts:
+  - name: TestReports
+    path:
+      - reports/
+
+jobLabel:
+  - governed-agentic-stlc
+  - {job_label}

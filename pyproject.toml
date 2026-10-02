@@ -26,6 +26,8 @@ dependencies = [
 # Local dev: pip install -e ../covaric
 covaric = ["covaric @ git+https://github.com/tlemmonds/covaric.git"]
 dev = ["pytest>=8", "ruff>=0.5"]
+# Live UI tier: run Kane code exports (same pins as Kane's exported requirements.txt).
+live = ["testmuai-playwright-bindings==0.1.42", "playwright==1.57.0"]
 
 [project.scripts]
 stlc = "stlc.cli:app"

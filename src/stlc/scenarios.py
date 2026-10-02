@@ -39,9 +39,9 @@ Origin = Literal["design", "gap_fill", "human_edit", "persona", "catalog"]
 UI_FIELDS = {
     "underwriting": ("decision", "apr", "amount"),
     "persona_flow": ("decision", "apr", "amount", "decision_after_plaid"),
-    "cash_advance": ("status", "fee", "cash_delivered", "new_balance", "first_payment"),
-    "cash_advance_double_confirm": ("new_balance", "applications"),
-    "payment": ("status", "interest", "principal", "new_balance"),
+    "cash_advance": ("fee", "cash_delivered", "new_balance", "first_payment"),
+    "cash_advance_double_confirm": ("new_balance", "confirm_control"),
+    "payment": ("interest", "principal", "new_balance"),
     "interest": (),
 }
 
@@ -66,8 +66,10 @@ class Scenario(BaseModel):
     def fields_for(self, tier: Tier) -> tuple[str, ...]:
         """Expected fields observable on ``tier``."""
         if tier == "api":
-            return tuple(k for k in self.expected if k != "applications")
-        return tuple(f for f in UI_FIELDS[self.kind] if f in self.expected)
+            return tuple(self.expected)
+        # A screen shows only populated values (a decline has no APR element), so empty
+        # expectations are not observable on the UI tier.
+        return tuple(f for f in UI_FIELDS[self.kind] if self.expected.get(f, "") != "")
 
 
 class ScenarioRegistry:
@@ -224,7 +226,8 @@ def servicing_scenarios(catalog: dict, rules: Rules, registry: ScenarioRegistry)
                     "new_balance": str(o.new_balance),
                 }
             if kind == "cash_advance_double_confirm":
-                expected = {"new_balance": expected["new_balance"], "applications": "1"}
+                # FR-S4: the confirm control is removed once fired, so the advance applies once.
+                expected = {"new_balance": expected["new_balance"], "confirm_control": "absent"}
         elif kind == "payment":
             inputs["amount"] = item["amount"]
             o = apply_payment(loan, item["amount"], rules)

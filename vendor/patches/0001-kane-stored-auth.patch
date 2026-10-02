@@ -1,0 +1,78 @@
+diff --git a/ci/kane_replay.py b/ci/kane_replay.py
+index d46971e..f11798a 100644
+--- a/ci/kane_replay.py
++++ b/ci/kane_replay.py
+@@ -125,19 +125,21 @@ def replay(
+     if not asset_path.exists():
+         return _make_skipped_result(f"asset not found: {asset_path}")
+ 
+-    if not username or not access_key:
++    # [governed-agentic-stlc patch 0001] KANE_AUTH_MODE=stored: use kane-cli's stored login and
++    # a local browser, so no credential is passed on the command line or in a ws-endpoint URL.
++    stored_auth = os.environ.get("KANE_AUTH_MODE", "").lower() == "stored"
++    if not stored_auth and (not username or not access_key):
+         return _make_skipped_result("LT credentials not available")
+ 
+-    ws_endpoint = _build_caps(session_name, build_name, username=username, access_key=access_key)
+     cli = _kane_exe()
+     # Kane CLI 0.3.1 split test.md replay onto its own subcommand:
+     #   kane-cli testmd run <path>     ← replay
+     #   kane-cli run "<objective>"     ← inline authoring (used by kane_record.py)
+-    command = [
+-        cli, "testmd", "run", str(asset_path),
+-        "--username", username,
+-        "--access-key", access_key,
+-        "--ws-endpoint", ws_endpoint,
++    command = [cli, "testmd", "run", str(asset_path)]
++    if not stored_auth:
++        ws_endpoint = _build_caps(session_name, build_name, username=username, access_key=access_key)
++        command += ["--username", username, "--access-key", access_key, "--ws-endpoint", ws_endpoint]
++    command += [
+         "--agent",
+         "--headless",
+         "--timeout", str(_effective_timeout(asset_path, timeout_seconds)),
+@@ -195,7 +197,7 @@ def replay(
+     result["lt_build_name"] = build_name
+     result["lt_session_name"] = session_name
+     result["tms_case_url"] = _tms_case_url(asset_path)
+-    if not result.get("test_url"):
++    if not result.get("test_url") and not stored_auth:
+         result.update({k: v for k, v in
+                        _resolve_automate_session(build_name, session_name, started, username, access_key).items()
+                        if v})
+diff --git a/ci/kane_record.py b/ci/kane_record.py
+index b90a4ab..fa704da 100644
+--- a/ci/kane_record.py
++++ b/ci/kane_record.py
+@@ -93,7 +93,10 @@ def record(
+     asset_path. Returns a result dict matching run_kane()'s shape so the
+     Stage 1 dispatcher can consume it uniformly."""
+ 
+-    if not username or not access_key:
++    # [governed-agentic-stlc patch 0001] KANE_AUTH_MODE=stored: kane-cli's stored login and a
++    # local browser; no credential on the command line or in a ws-endpoint URL.
++    stored_auth = os.environ.get("KANE_AUTH_MODE", "").lower() == "stored"
++    if not stored_auth and (not username or not access_key):
+         return {
+             "status": "skipped",
+             "summary": "LT credentials not available — cannot record",
+@@ -106,14 +109,11 @@ def record(
+     cli = _kane_exe()
+     name_slug = _slugify(f"{sc_id}_{asset_path.stem.replace('_test', '')}")
+     session_name = f"Record {sc_id} | {description[:60].strip()}"
+-    ws_endpoint = _build_caps(session_name, build_name, username=username, access_key=access_key)
+-
+-    command = [
+-        cli, "run", objective,
+-        "--name", name_slug,
+-        "--username", username,
+-        "--access-key", access_key,
+-        "--ws-endpoint", ws_endpoint,
++    command = [cli, "run", objective, "--name", name_slug]
++    if not stored_auth:
++        ws_endpoint = _build_caps(session_name, build_name, username=username, access_key=access_key)
++        command += ["--username", username, "--access-key", access_key, "--ws-endpoint", ws_endpoint]
++    command += [
+         "--agent",
+         "--headless",
+         "--timeout", str(timeout_seconds),

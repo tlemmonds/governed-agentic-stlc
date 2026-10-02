@@ -140,6 +140,122 @@ def run(
         raise typer.Exit(2)
 
 
+demo_app = typer.Typer(no_args_is_help=True, help="Demo controller (AUT bug presets).")
+app.add_typer(demo_app, name="demo")
+
+
+def _load_dotenv() -> None:
+    """Read .env (gitignored) into the environment without overriding what is already set."""
+    import os
+
+    from stlc.config import REPO_ROOT
+
+    env = REPO_ROOT / ".env"
+    if not env.exists():
+        return
+    for line in env.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            if v.strip():
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+@demo_app.command("run")
+def demo_run(
+    bugs: str = typer.Option(..., "--bugs", help="AUT preset: none | demo-red | flaky | ..."),
+    mode: str = typer.Option("replay", help="replay (recorded fixtures) | live"),
+    spec_version: str = typer.Option("current", "--spec-version"),
+    auto_approve: bool = typer.Option(False, "--auto-approve", help="CI only: NOT human."),
+    api_runner: str = typer.Option("hyperexecute", help="live: hyperexecute | local"),
+    ui: bool = typer.Option(True, help="live: run the Kane/Playwright UI tier"),
+    force: bool = typer.Option(False, "--force", help="Clear flags this controller did not set."),
+    decisions: Path | None = typer.Option(None, help="Human-decisions file to read/write."),
+    llm: str = typer.Option("replay", help="LLM provider: replay | anthropic | record"),
+) -> None:
+    """Run the pipeline against the AUT with a bug preset (live) or its recording (replay)."""
+    from stlc.hitl import DECISIONS_PATH
+    from stlc.runner import RunConfig, new_run_id, start
+
+    _load_dotenv()
+    cfg = RunConfig(
+        run_id=new_run_id(),
+        mode=mode,
+        spec_version=spec_version,
+        auto_approve=auto_approve,
+        fixture_set=bugs if mode == "replay" else None,
+        llm_provider=llm,
+        decisions_path=str(decisions or DECISIONS_PATH),
+        api_runner=api_runner,
+        ui=ui,
+        metadata={"aut_bug_preset": bugs, "mode": mode},
+    )
+    gate = _gate(auto_approve, True)
+    if mode == "replay":
+        outcome = start(cfg, gate)
+    else:
+        from stlc.aut.client import aut_base_url
+        from stlc.demo.controller import controlled_run
+
+        base = aut_base_url()
+        cfg.aut_base_url = base
+        outcome = controlled_run(
+            base,
+            bugs,
+            lambda: start(cfg, gate),
+            force=force,
+            log=lambda m: console.print(f"[dim]controller:[/] {escape(m)}"),
+        )
+    _print_outcome(outcome)
+
+
+@demo_app.command("record")
+def demo_record(
+    bugs: str = typer.Option(..., "--bugs"),
+    api_runner: str = typer.Option("hyperexecute", help="hyperexecute | local"),
+    ui: bool = typer.Option(True),
+    force: bool = typer.Option(False, "--force"),
+    decisions: Path = typer.Option(
+        Path("fixtures/decisions/demo_decisions.yaml"), help="Decisions used for the recording run."
+    ),
+) -> None:
+    """Run LIVE under a preset (auto-approved) and save the evidence as replay fixtures."""
+    from stlc.aut.client import aut_base_url
+    from stlc.demo.controller import controlled_run
+    from stlc.demo.record import save_fixtures
+    from stlc.hitl import AutoApproveGate
+    from stlc.runner import RunConfig, new_run_id, start
+
+    _load_dotenv()
+    base = aut_base_url()
+    cfg = RunConfig(
+        run_id=new_run_id(),
+        mode="live",
+        auto_approve=True,
+        decisions_path=str(decisions),
+        aut_base_url=base,
+        api_runner=api_runner,
+        ui=ui,
+        metadata={"aut_bug_preset": bugs, "mode": "live", "purpose": "record"},
+    )
+    outcome = controlled_run(
+        base,
+        bugs,
+        lambda: start(cfg, AutoApproveGate()),
+        force=force,
+        log=lambda m: console.print(f"[dim]controller:[/] {escape(m)}"),
+    )
+    _print_outcome(outcome)
+    if not outcome.bundle:
+        raise typer.Exit(2)
+    dest = save_fixtures(
+        Path(outcome.bundle),
+        bugs,
+        {"aut_base_url": base, "api_runner": api_runner, "ui": ui, "browsers": cfg.browsers},
+    )
+    console.print(f"[green]recorded[/] {dest}")
+
+
 @app.command("resume")
 def resume_cmd(
     run_id: str,

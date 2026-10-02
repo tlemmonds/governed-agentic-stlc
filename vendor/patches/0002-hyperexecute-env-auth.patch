@@ -1,0 +1,18 @@
+diff --git a/ci/agent.py b/ci/agent.py
+index 971b85d..65ca85e 100644
+--- a/ci/agent.py
++++ b/ci/agent.py
+@@ -439,7 +439,12 @@ def run_hyperexecute() -> str:
+     for line in lines:
+         print(f"  {line}")
+ 
+-    cmd = [cli, "--user", LT_USERNAME, "--key", LT_ACCESS_KEY, "--config", "hyperexecute.yaml"]
++    # [governed-agentic-stlc patch 0002] HE_AUTH_MODE=env: the HyperExecute CLI reads
++    # LT_USERNAME / LT_ACCESS_KEY from the environment, so keep them off the command line.
++    if os.environ.get("HE_AUTH_MODE", "").lower() == "env":
++        cmd = [cli, "--config", "hyperexecute.yaml"]
++    else:
++        cmd = [cli, "--user", LT_USERNAME, "--key", LT_ACCESS_KEY, "--config", "hyperexecute.yaml"]
+     print(f"[hyperexecute] starting — cmd: {' '.join(cmd[:3])} ...")
+     t0 = time.monotonic()
+     result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, encoding="utf-8", errors="replace")

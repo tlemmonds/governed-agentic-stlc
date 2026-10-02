@@ -46,7 +46,7 @@ class FieldCheck(BaseModel):
     field: str
     oracle: str
     api: str | None = None
-    ui: dict[str, str] = Field(default_factory=dict)  # browser -> value
+    ui: dict[str, str] = Field(default_factory=dict)  # "<engine>:<browser>" -> value
     oracle_match_api: bool | None = None
     oracle_match_ui: bool | None = None
     ui_equals_api: bool | None = None
@@ -63,11 +63,19 @@ class Reconciliation(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+def source_label(o: Observation) -> str | None:
+    """Evidence source within a tier: Kane's Chrome run and Playwright's Chrome run are
+    different evidence (both must pass), so UI evidence is keyed by engine AND browser."""
+    if o.tier == "api":
+        return None
+    return f"{o.engine or 'ui'}:{o.browser or 'default'}"
+
+
 def _final(obs: list[Observation]) -> dict[str | None, Observation]:
-    """Latest attempt per browser."""
+    """Latest attempt per evidence source."""
     out: dict[str | None, Observation] = {}
     for o in sorted(obs, key=lambda o: o.attempt):
-        out[o.browser] = o
+        out[source_label(o)] = o
     return out
 
 
@@ -89,8 +97,8 @@ def reconcile_one(s: Scenario, observations: list[Observation]) -> Reconciliatio
             if o.status != "ok":
                 missing.append(f"{tier}:{browser}" if browser else tier)
         # a failure followed by a success on the same browser is flakiness, not a pass
-        for browser in {o.browser for o in obs}:
-            attempts = sorted((o for o in obs if o.browser == browser), key=lambda o: o.attempt)
+        for label in {source_label(o) for o in obs}:
+            attempts = sorted((o for o in obs if source_label(o) == label), key=lambda o: o.attempt)
             if (
                 len(attempts) > 1
                 and attempts[-1].status == "ok"
@@ -117,7 +125,7 @@ def reconcile_one(s: Scenario, observations: list[Observation]) -> Reconciliatio
                     fc.api = got
                     fc.oracle_match_api = _eq(got, fc.oracle)
                 else:
-                    fc.ui[browser or "default"] = got
+                    fc.ui[browser or "ui:default"] = got
                     ok = _eq(got, fc.oracle)
                     fc.oracle_match_ui = (
                         ok if fc.oracle_match_ui is None else (fc.oracle_match_ui and ok)

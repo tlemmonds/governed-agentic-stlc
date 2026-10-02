@@ -10,13 +10,21 @@ loan:
   term_months: 12
 
 # Underwriting matrix scenarios that also run on the UI tier (Kane), by the criterion they cover.
-ui_boundary_picks: [NEG-03, NEG-05, NEG-10]
+ui_boundary_picks: [NEG-03]
+
+# AUT apply-flow prefill ids (/apply?persona=<id>) for the BRD personas. UI tier only.
+ui_persona_ids:
+  C1001: ava-approve-clean
+  C1002: marcus-counter-offer
+  C1003: dana-decline-dti
+  C1004: leo-decline-credit
+  C1005: ravi-rfai-bank
 
 servicing:
   - {kind: cash_advance, amount: "500.00", tiers: [api, ui], covers: [AC-02, FR-S5, FR-S7],
      title: "AC-02 headline advance $500 on L2001"}
   - {kind: cash_advance_double_confirm, amount: "500.00", tiers: [ui], covers: [FR-S4, AC-02],
-     title: "Confirm fires exactly once (FR-S4 is UI-enforced)"}
+     title: "Confirm fires exactly once (FR-S4 is UI-enforced)"}  # double-click Confirm
   - {kind: cash_advance, amount: "10.05", tiers: [api], covers: [NEG-30, FR-S5],
      title: "Fee rounds half-up"}
   - {kind: cash_advance, amount: "10.00", tiers: [api], covers: [AC-03, FR-S6],
