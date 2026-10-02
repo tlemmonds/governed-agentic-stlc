@@ -1,0 +1,12 @@
+# Requirements parsed from the BRD but excluded from this demo's scope (kickoff spec §15
+# non-goals). Out-of-scope rows still appear in the RTM, marked OUT_OF_SCOPE with the reason,
+# and do not count as orphan requirements. Everything not listed here is in scope.
+
+out_of_scope:
+  support_chat:
+    reason: "Support chat (Remy) is a non-goal for this demo (spec §15)."
+    ids: [AC-09, AC-10, AC-11,
+          NEG-46, NEG-47, NEG-48, NEG-49, NEG-50, NEG-51, NEG-52, NEG-53]
+  accessibility:
+    reason: "Accessibility scans are a non-goal for this demo (spec §15); roadmap item."
+    ids: [AC-07, AC-08, NEG-54, NEG-55, NEG-56]

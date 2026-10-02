@@ -1,0 +1,55 @@
+# Spec-derived rule constants (BRD v1.0 §4, §6, §8). The oracle reads ONLY this file.
+# Values are quoted strings so they load as exact Decimals.
+# ingest_brd cross-checks these against the BRD's own tables and reports drift.
+
+underwriting:
+  MIN_ANNUAL_INCOME: "24000"
+  CREDIT_FLOOR: "580"
+  DTI_HARD_CEILING: "0.45"
+  INCOME_MULTIPLE_CAP: "0.50"
+  COUNTER_OFFER_FLOOR: "1000"
+  DEFAULT_TERM_MONTHS: "12"
+  # Pricing tiers, first match top-down (BRD §4).
+  tiers:
+    - {name: A, min_score: "720", max_dti: "0.36", apr: "12.99"}
+    - {name: B, min_score: "660", max_dti: "0.45", apr: "17.99"}
+    - {name: C, min_score: "580", max_dti: "0.45", apr: "24.99"}
+
+servicing:
+  CASH_ADVANCE_FEE_PCT: "0.10"   # FR-S5
+  MIN_ADVANCE: "10"              # FR-S6
+  # FR-S8 says a payment that "does not cover accrued interest" is rejected. The BRD does not
+  # say whether a payment EXACTLY equal to accrued interest (principal reduction $0.00) is
+  # accepted. accept | reject | unresolved. While unresolved, the oracle returns
+  # "undetermined" for that exact input and no expected value is fabricated (fail closed).
+  PAYMENT_EQUAL_TO_INTEREST: "unresolved"
+
+# Rule-constant -> requirement dependency map. ingest_brd matches these case-insensitive
+# regexes against each requirement's text. Explicit links cover requirements that depend on a
+# constant without naming it (e.g. BR-07 "within eligibility" depends on the cap).
+dependencies:
+  MIN_ANNUAL_INCOME:
+    patterns: ['MIN_ANNUAL_INCOME', '\$24,000', 'income\s*<\s*minimum', '\$23,999\.99']
+  CREDIT_FLOOR:
+    patterns: ['CREDIT_FLOOR', 'score\s*<\s*floor', 'score (exactly )?5(79|80)\b']
+  DTI_HARD_CEILING:
+    patterns: ['DTI_HARD_CEILING', 'DTI\s*>\s*ceiling', 'DTI (exactly )?0\.45']
+  INCOME_MULTIPLE_CAP:
+    patterns: ['INCOME_MULTIPLE_CAP', 'income\s*×\s*0\.5', '\bcap\b', 'eligib']
+  COUNTER_OFFER_FLOOR:
+    patterns: ['COUNTER_OFFER_FLOOR', 'counter-offer floor']
+  DEFAULT_TERM_MONTHS:
+    patterns: ['DEFAULT_TERM_MONTHS', '\bterm\b']
+  tiers:
+    patterns: ['\btiers?\b', 'decision, APR']
+  CASH_ADVANCE_FEE_PCT:
+    patterns: ['\bfee\b', '× ?1\.10']
+  MIN_ADVANCE:
+    patterns: ['minimum \$10', 'below \$10', '≥ \$10']
+  PAYMENT_EQUAL_TO_INTEREST:
+    patterns: ['cover accrued interest', 'sub-interest']
+  explicit:
+    INCOME_MULTIPLE_CAP: [BR-07]
+    COUNTER_OFFER_FLOOR: [BR-06]
+    # AC-02's $10,050.00 / $921.34 and AC-03's ceiling embed the fee without naming it.
+    CASH_ADVANCE_FEE_PCT: [AC-02, AC-03]

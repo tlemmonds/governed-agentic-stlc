@@ -1,0 +1,9 @@
+{
+  "source_url": "https://everdemo.onrender.com/brd.html",
+  "fetched_at": "2026-10-02T17:21:42+00:00",
+  "sha256": {
+    "v1.0": "99cd179f01001c876e2798a15b1121c328f706f903842535516019226b83ba20",
+    "pre_correction": "94999a1e32fb4309724c3267971750666f3c859c3decd93d73dce36ba44ee4b6"
+  },
+  "pre_correction_derivation": "make_pre_correction(v1.0): NEG-38 restored to the original $142.41 wording and the \u00a712c correction section removed"
+}

@@ -1,0 +1,93 @@
+# TEST-ONLY. Never read by pipeline code (enforced by tests/test_isolation.py, Phase 4).
+# Used solely to assert the demo behaves as designed for each AUT bug preset.
+#
+# Signatures copied once (2026-10-02) from the AUT repo:
+#   tlemmonds/everdemo @ 55e2cea (feat/bug-injection) scripts/bug-signatures.mjs (API tier)
+#   and docs/BUGS.md (UI tier). Values are the AUT's own summary strings.
+
+source:
+  repo: tlemmonds/everdemo
+  commit: 55e2cea
+  files: [scripts/bug-signatures.mjs, docs/BUGS.md]
+
+presets:
+  demo-red: [B01, B08, B09]
+  boundary: [B01, B02, B03, B04, B05]
+  money: [B06, B07, B08]
+  ui: [B09, B10, B11]
+  flaky: [B15]
+  none: []
+
+signatures:
+  B01: {tier: api, requirements: [BR-03, NEG-03],
+        input: "score 580, income 60,000, debt 500, request 10,000",
+        correct: "Approve tier C @ 24.99%", wrong: "Decline (Credit score below floor (580))"}
+  B02: {tier: api, requirements: [BR-03, NEG-05],
+        input: "income 48,000, debt 1,800 (DTI exactly 0.45), score 700",
+        correct: "Approve tier B @ 17.99%", wrong: "Decline (DTI above ceiling (45%))"}
+  B03: {tier: api, requirements: [BR-03, NEG-06],
+        input: "income 48,000, debt 1,800.40 (DTI 0.4501), score 700",
+        correct: "Decline (DTI above ceiling (45%))", wrong: "Approve tier B @ 17.99%"}
+  B04: {tier: api, requirements: [BR-05, NEG-10],
+        input: "income 40,001, score 740, request 25,000",
+        correct: "Counter-Offer 20000 tier A @ 12.99%", wrong: "Counter-Offer 20001 tier A @ 12.99%"}
+  B05: {tier: api, requirements: [NEG-12],
+        input: "score 720, income 60,000, debt 1,800 (DTI exactly 0.36)",
+        correct: "Approve tier A @ 12.99%", wrong: "Approve tier B @ 17.99%"}
+  B06: {tier: api, requirements: [FR-S6, NEG-26],
+        input: "L2001 (available 2,500): advance 2,500.00",
+        correct: "rejected 400; balance 9500.00", wrong: "accepted; draw 2750.00; balance 12250.00"}
+  B07: {tier: api, requirements: [FR-S5, NEG-30],
+        input: "L2001: quote advance 10.05",
+        correct: "fee 1.01; draw 11.06", wrong: "fee 1.00; draw 11.05"}
+  B08: {tier: api, requirements: [AC-02, NEG-38],
+        input: "L2001 at 9,499.99: first-period interest; L2001 at 9,500: quote advance 500",
+        correct: "interest 142.42; AC-02 first payment 921.34",
+        wrong: "interest 142.41; AC-02 first payment 921.33"}
+  B09: {tier: ui, requirements: [FR-S9, AC-04],
+        input: "L2001, pay 1,000.00",
+        correct: "receipt + dashboard 8,642.42", wrong: "receipt + dashboard 9,500.00; API 8,642.42"}
+  B10: {tier: ui, requirements: [AC-02],
+        input: "L2001, advance 500",
+        correct: "receipt first payment 921.34", wrong: "receipt 870.91; API 921.34"}
+  B11: {tier: ui, requirements: [FR-S4, AC-02],
+        input: "double-click Confirm cash advance on L2001, 500",
+        correct: "applied once; balance 10,050.00", wrong: "applied twice; balance 10,600.00"}
+  B12: {tier: api, requirements: [FR-S2, AC-05],
+        input: "disable C3003, sign in as lucas.ferreira",
+        correct: "403", wrong: "200"}
+  B13: {tier: api, requirements: [FR-O9],
+        input: "Marcus (C1002): request 30,000, countered 20,000 -> sign -> book",
+        correct: "booked principal 20000", wrong: "booked principal 30000"}
+  B14: {tier: api, requirements: [BR-03],
+        input: "Dana (C1003): income 50,000, debt 2,200 (DTI 0.528)",
+        correct: "Decline (DTI above ceiling (45%))", wrong: "Decline (Application declined)"}
+  B15: {tier: ui, requirements: [NFR-02],
+        input: "any decision in WebKit/Safari",
+        correct: "panel mounts after ~1.4 s interstitial", wrong: "panel mounts ~4 s later, WebKit only"}
+
+# Demo outcomes asserted by the Phase 4-6 replay tests (kickoff spec §12).
+expected_runs:
+  demo-red:
+    verdict: RED
+    findings:
+      - {bug: B01, requirement: NEG-03, classification: PRODUCT_DEFECT,
+         oracle: "Approve tier C @ 24.99%", aut: "Decline (credit)"}
+      - {bug: B08, requirement: AC-02, classification: PRODUCT_DEFECT,
+         oracle: "first payment 921.34", aut: "921.33", ui_equals_api: true}
+      - {bug: B08, requirement: NEG-38, classification: PRODUCT_DEFECT,
+         oracle: "interest 142.42", aut: "142.41", ui_equals_api: true}
+      - {bug: B09, requirement: AC-04, classification: PRODUCT_DEFECT,
+         oracle: "balance 8642.42", ui: "9500.00", api: "8642.42", ui_equals_api: false}
+  none:
+    verdict: GREEN
+    findings: []
+  flaky:
+    verdict: YELLOW
+    reason_contains: stability
+    product_defects: 0
+  pre_correction:   # --spec-version pre_correction --bugs none
+    verdict: YELLOW
+    findings:
+      - {requirement: NEG-38, classification: SPEC_OR_ORACLE_DISCREPANCY,
+         criterion: "142.41", oracle: "142.42", aut: "142.42"}
