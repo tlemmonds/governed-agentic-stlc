@@ -268,14 +268,18 @@ def resume_cmd(
 
 
 @audit_app.command("verify")
-def audit_verify(target: str = typer.Argument(..., help="audit.jsonl path or run id")) -> None:
+def audit_verify(
+    target: str = typer.Argument(..., help="audit.jsonl path, run directory or run id"),
+) -> None:
     """Validate the audit log's hash chain."""
     from stlc.audit import verify
     from stlc.runner import RUNS_ROOT
 
     path = Path(target)
     if not path.exists():
-        path = RUNS_ROOT / target / "audit.jsonl"
+        path = RUNS_ROOT / target
+    if path.is_dir():
+        path = path / "audit.jsonl"
     result = verify(path)
     if result.ok:
         console.print(f"[green]OK[/] {result.records} records, hash chain intact ({path})")

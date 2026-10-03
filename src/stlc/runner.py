@@ -92,7 +92,7 @@ class RunConfig(BaseModel):
     ui: bool = True
     browsers: list[str] = Field(default_factory=lambda: ["chrome", "webkit"])
     concurrency: int = 10
-    ui_action_timeout_ms: int = 3000
+    ui_action_timeout_ms: int = 15000
     metadata: dict[str, Any] = Field(default_factory=dict)  # presenter-only, never in graph
 
 

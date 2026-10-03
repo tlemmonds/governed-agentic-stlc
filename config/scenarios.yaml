@@ -9,8 +9,14 @@ loan:
   apr: "17.99"
   term_months: 12
 
-# Underwriting matrix scenarios that also run on the UI tier (Kane), by the criterion they cover.
-ui_boundary_picks: [NEG-03]
+# UI-tier boundary checks (D12). The apply flow cannot enter annual income or the requested
+# amount (both come from the persona prefill, and the BRD does not define how take-home pay
+# becomes annual income), so a UI boundary scenario is a BRD persona with only the fields the
+# income page edits directly (credit score, monthly debt) changed. The API tier runs the same
+# inputs, so UI and API are compared like for like. Matrix design cases stay API-only.
+ui_persona_variants:
+  - {persona: C1001, credit_score: "580", covers: [NEG-03],
+     title: "NEG-03 credit floor on screen: Ava's application with credit score 580"}
 
 # AUT apply-flow prefill ids (/apply?persona=<id>) for the BRD personas. UI tier only.
 ui_persona_ids:

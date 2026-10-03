@@ -17,8 +17,25 @@ def save_fixtures(bundle_path: Path, preset: str, extra: dict, root: Path = REPL
     """Copy a live run's observations into ``<root>/<preset>/`` with a provenance manifest."""
     bundle = json.loads(Path(bundle_path).read_text("utf-8"))
     obs = [o for o in bundle["observations"] if o["source"] == "live"]
-    if not obs:
-        raise RuntimeError("live run produced no observations; nothing to record")
+    gaps = [o for o in obs if o["status"] == "missing"]
+    if not obs or gaps:
+        raise RuntimeError(
+            f"refusing to record an incomplete run: {len(gaps)} of {len(obs)} planned "
+            "observations are missing (fix the execution layer, then record again)"
+        )
+    if preset == "none":
+        sources: dict[tuple, bool] = {}
+        for o in obs:
+            k = (o["scenario_id"], o["tier"], o.get("engine"), o.get("browser"))
+            sources[k] = sources.get(k, False) or o["status"] == "ok"
+        broken = sorted(k for k, ok in sources.items() if not ok)
+        if broken:
+            listed = ", ".join(f"{sc} {tier}:{eng}:{br}" for sc, tier, eng, br in broken[:8])
+            raise RuntimeError(
+                f"refusing to record a clean baseline with {len(broken)} source(s) that never "
+                f"produced a clean attempt ({listed}); on a bug-free AUT that is an execution "
+                "problem, not a finding"
+            )
     dest = Path(root) / preset
     dest.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(redact({**o, "source": "replay"}), sort_keys=True) for o in obs]

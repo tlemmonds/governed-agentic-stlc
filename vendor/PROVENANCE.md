@@ -26,3 +26,18 @@ normalize_artifacts, build_traceability, release_recommendation}.py`,
   hard blocker.
 - Excluded on purpose: the base repo's LLM agent layer (`astlc/agents/*`, `skills/`), its demo data,
   and the tracked `hyperexecute` binary. The adapter downloads the binary at runtime.
+
+## vendor/patches/ (applied to per-run COPIES, never to vendor/agentic_stlc)
+
+Applied in filename order by `src/stlc/execution/vendor_stage.py` (`git apply -p1`). Each is
+opt-in by an environment switch, so the patched code behaves exactly like upstream unless our
+adapter turns the switch on. Decision D3: no credential on a command line or in a URL.
+
+| Patch | Files | Switch | Effect |
+|---|---|---|---|
+| `0001-kane-stored-auth.patch` | `ci/kane_replay.py`, `ci/kane_record.py` | `KANE_AUTH_MODE=stored` | kane-cli uses its stored login and a local browser: no `--username`/`--access-key`, no `--ws-endpoint` (whose caps JSON embedded `accessKey`). Skips the Automate session lookup that needs basic auth. |
+| `0002-hyperexecute-env-auth.patch` | `ci/agent.py` (`run_hyperexecute`) | `HE_AUTH_MODE=env` | The HyperExecute CLI reads `LT_USERNAME`/`LT_ACCESS_KEY` from the environment (verified 2026-10-02), so `--user`/`--key` are dropped. |
+
+Not used from the base repo's Stage 5: `tests/playwright/native/run_with_junit.py` hard-codes
+Chrome and cannot read Kane's stored values, so `src/stlc/execution/ui_harness.py` runs each
+Kane export, unmodified, per browser engine (decision D11).

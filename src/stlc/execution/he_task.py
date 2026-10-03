@@ -1,13 +1,17 @@
 """HyperExecute task dispatcher (``testRunnerCommand``). One selection line = one task:
 
 api <SC-ID>              one underwriting scenario over HTTP
-api servicing            every servicing scenario, in order (they share seed loan L2001)
 ui <SC-ID> <browser>     Kane's export for one UI scenario on one browser engine
+servicing                everything that touches the shared seed loan, strictly in order:
+                         the API servicing matrix, then each UI servicing flow per browser
+                         (loan reset before and after every attempt, retried in-task)
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,8 +41,35 @@ def main(argv: list[str]) -> int:
                 ",".join(meta["fields"]),
             ]
         )
+    if parts[0] == "servicing":
+        return servicing()
     print(f"unknown task {parts!r}", file=sys.stderr)
     return 2
+
+
+def servicing() -> int:
+    """Serial servicing. Each UI attempt is a fresh process (the bindings keep module state);
+    every attempt's evidence file is kept, so a retry that passes shows up as flaky."""
+    from stlc.aut.client import AutClient
+    from stlc.execution import api_runner
+
+    plan = json.loads((HE_DIR / "servicing.json").read_text("utf-8"))
+    code = api_runner.main([str(HE_DIR / "scenarios.json"), "servicing"])
+    aut = AutClient(os.environ["AUT_BASE_URL"])
+    for item in plan["ui"]:
+        for browser in plan["browsers"]:
+            for _ in range(1 + int(plan["max_retries"])):
+                aut.reset_loan(item["loan_id"])
+                try:
+                    rc = subprocess.run(
+                        [sys.executable, "-m", "stlc.execution.he_task", "ui", item["id"], browser],
+                        check=False,
+                    ).returncode
+                finally:
+                    aut.reset_loan(item["loan_id"])
+                if rc == 0:
+                    break
+    return code
 
 
 if __name__ == "__main__":

@@ -123,7 +123,6 @@ def underwriting_scenarios(
     cases: list[tuple[Case, list[str], Origin]],
     rules: Rules,
     registry: ScenarioRegistry,
-    ui_picks: set[str],
 ) -> list[Scenario]:
     out = []
     for case, covers, origin in cases:
@@ -132,7 +131,6 @@ def underwriting_scenarios(
         inputs = _app_inputs(app)
         key = scenario_key("underwriting", inputs)
         all_covers = tuple(dict.fromkeys([*covers, result.rule]))
-        tiers: tuple[Tier, ...] = ("api", "ui") if ui_picks & set(all_covers) else ("api",)
         out.append(
             Scenario(
                 id=registry.assign(key),
@@ -140,7 +138,7 @@ def underwriting_scenarios(
                 kind="underwriting",
                 title=f"Underwriting {result.rule}: "
                 + ", ".join(f"{k}={v}" for k, v in case.items()),
-                tiers=tiers,
+                tiers=("api",),
                 covers=all_covers,
                 origin=origin,
                 inputs=inputs,
@@ -189,6 +187,41 @@ def persona_scenarios(
                 inputs=inputs,
                 expected=expected,
                 derivation=tuple(trace),
+            )
+        )
+    return out
+
+
+def ui_variant_scenarios(
+    variants: list[dict], personas: tuple[Persona, ...], rules: Rules, registry: ScenarioRegistry
+) -> list[Scenario]:
+    """BRD personas with credit score / monthly debt edited on screen (catalog, D12)."""
+    by_id = {p.customer_id: p for p in personas}
+    out = []
+    for v in variants:
+        p = by_id[v["persona"]]
+        app = Application(
+            annual_income=p.annual_income,
+            credit_score=v.get("credit_score", p.credit_score),
+            monthly_debt=v.get("monthly_debt", p.monthly_debt),
+            bank_verified=p.bank_verified,
+            requested_amount=p.requested,
+        )
+        result = underwrite(app, rules)
+        inputs = {**_app_inputs(app), "ui_persona": p.customer_id}
+        key = scenario_key("underwriting", inputs)
+        out.append(
+            Scenario(
+                id=registry.assign(key),
+                key=key,
+                kind="underwriting",
+                title=v["title"],
+                tiers=("api", "ui"),
+                covers=tuple(dict.fromkeys([*v["covers"], result.rule])),
+                origin="catalog",
+                inputs=inputs,
+                expected=_uw_expected(result),
+                derivation=result.trace,
             )
         )
     return out
@@ -278,11 +311,13 @@ def build_scenarios(
 ) -> list[Scenario]:
     """All scenarios for a run, deduplicated by key, in a stable order."""
     catalog = catalog or load_catalog()
-    picks = set(catalog.get("ui_boundary_picks", []))
     all_s = (
         persona_scenarios(brd.personas, rules, registry)
+        + ui_variant_scenarios(
+            catalog.get("ui_persona_variants", []), brd.personas, rules, registry
+        )
         + servicing_scenarios(catalog, rules, registry)
-        + underwriting_scenarios(cases, rules, registry, picks)
+        + underwriting_scenarios(cases, rules, registry)
     )
     unique: dict[str, Scenario] = {}
     for s in all_s:

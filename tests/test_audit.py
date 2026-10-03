@@ -82,3 +82,10 @@ def test_credential_patterns_are_redacted(raw):
     assert "abcd1234efgh" not in redact_text(raw) and "sk-ant-api03-abcdefgh" not in redact_text(
         raw
     )
+
+
+def test_share_links_are_redacted():
+    from stlc.redact import redact_text
+
+    url = "https://test-manager.lambdatest.com/x/dashboard/share/US_9MFOH962GWOZVBB5P435?type=s"
+    assert "US_9MFOH962" not in redact_text(url) and "/share/" in redact_text(url)

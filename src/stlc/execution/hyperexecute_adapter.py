@@ -7,12 +7,16 @@ repo's static YAML with one rendered from ``config/hyperexecute.template.yaml`` 
 
 from __future__ import annotations
 
+import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+import time
+import zipfile
+from pathlib import Path, PurePath
 
 from stlc.config import REPO_ROOT, config_dir
 from stlc.execution.backend import Observation
@@ -29,6 +33,9 @@ HE_REQUIREMENTS = [
     "playwright==1.57.0",
 ]
 SERVICING_KINDS = {"cash_advance", "payment", "interest"}
+# UI flows that mutate the shared seed loan. They never run as parallel tasks: the one
+# ``servicing`` task runs them after the API servicing matrix, one at a time, with resets.
+UI_SERVICING_KINDS = {"cash_advance", "cash_advance_double_confirm", "payment"}
 
 
 def find_binary() -> Path:
@@ -64,9 +71,9 @@ def render_yaml(
 
 def selection(api: list[Scenario], ui: list[Scenario], browsers: list[str]) -> list[str]:
     lines = [f"api {s.id}" for s in api if s.kind not in SERVICING_KINDS]
-    if any(s.kind in SERVICING_KINDS for s in api):
-        lines.append("api servicing")
-    lines += [f"ui {s.id} {b}" for s in ui for b in browsers]
+    lines += [f"ui {s.id} {b}" for s in ui if s.kind not in UI_SERVICING_KINDS for b in browsers]
+    if any(s.kind in SERVICING_KINDS for s in api) or any(s.kind in UI_SERVICING_KINDS for s in ui):
+        lines.append("servicing")
     return lines
 
 
@@ -78,7 +85,7 @@ class HyperExecuteRunner:
         browsers: list[str],
         concurrency: int = 10,
         max_retries: int = 1,
-        ui_action_timeout_ms: int = 3000,
+        ui_action_timeout_ms: int = 15000,
     ):
         self.workdir, self.base_url, self.browsers = Path(workdir), base_url, browsers
         self.concurrency, self.max_retries = concurrency, max_retries
@@ -109,6 +116,17 @@ class HyperExecuteRunner:
             shutil.copytree(exports[s.id].parent, he / "exports" / s.id)
         (he / "ui_tasks.json").write_text(
             json.dumps({s.id: {"key": s.key, "fields": ui_fields[s.id]} for s in ui}),
+            encoding="utf-8",
+        )
+        portal = [s for s in ui if s.kind in UI_SERVICING_KINDS]
+        (he / "servicing.json").write_text(
+            json.dumps(
+                {
+                    "browsers": self.browsers,
+                    "max_retries": self.max_retries,
+                    "ui": [{"id": s.id, "loan_id": s.inputs["loan_id"]} for s in portal],
+                }
+            ),
             encoding="utf-8",
         )
         (d / "requirements.txt").write_text("\n".join(HE_REQUIREMENTS) + "\n", encoding="utf-8")
@@ -155,25 +173,49 @@ class HyperExecuteRunner:
         self.job_id = line[len("@@JOB@@") :].strip()
         return self.job_id
 
-    def fetch(self) -> list[Observation]:
+    def fetch(self, attempts: int = 15, wait_s: int = 20) -> list[Observation]:
+        """Download the merged ``TestReports`` artefact with the vendored Stage 6b helper
+        (basic-auth header; no key in a URL) and unpack every ``obs_*.json``. The vendored
+        placement step is not used: it keeps only the base repo's own result file names."""
         if not self.job_id:
             return []
-        env = {**os.environ, "HE_JOB_ID": self.job_id}
-        proc = subprocess.run(
-            [sys.executable, "ci/fetch_he_artifacts.py", "--job-id", self.job_id],
-            cwd=self.workdir,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=900,
-            check=False,
-        )
+        dest = self.workdir / "reports" / "he_artifacts" / self.job_id
+        fetcher = _load_vendored(self.workdir / "ci", "fetch_he_artifacts")
+        user, key = os.environ["LT_USERNAME"], os.environ["LT_ACCESS_KEY"]
+        log: list[str] = []
+        blob = None
+        for i in range(attempts):
+            try:
+                blob = fetcher._download(self.job_id, "TestReports", user, key)
+                break
+            except Exception as exc:  # noqa: BLE001 - artefact not ready yet
+                log.append(f"attempt {i + 1}: {type(exc).__name__}")
+                time.sleep(wait_s)
+        if blob is None:
+            log.append("artefact never became available")
+        else:
+            dest.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                names = [m for m in z.namelist() if PurePath(m).name.startswith("obs_")]
+                for m in names:
+                    (dest / PurePath(m).name).write_bytes(z.read(m))
+                log.append(f"members {len(z.namelist())}, observations {len(names)}")
         (self.workdir / "reports" / "fetch.log").write_text(
-            redact_text(proc.stdout + proc.stderr), encoding="utf-8"
+            redact_text(chr(10).join(log)), encoding="utf-8"
         )
-        return parse_artifacts(self.workdir / "reports" / "he_artifacts" / self.job_id, self.job_id)
+        return parse_artifacts(dest, self.job_id)
+
+
+def _load_vendored(ci_dir: Path, name: str):
+    """Import a vendored Stage module from a staged copy (its siblings on sys.path)."""
+    sys.path.insert(0, str(ci_dir))
+    try:
+        spec = importlib.util.spec_from_file_location(f"_vendored_{name}", ci_dir / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(ci_dir))
 
 
 def parse_artifacts(extract_dir: Path, job_id: str) -> list[Observation]:

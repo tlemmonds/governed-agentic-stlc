@@ -1,0 +1,22 @@
+{
+  "aut_bug_preset": "none",
+  "recorded_at": "2026-10-02T23:25:26+00:00",
+  "source_run": "run-20261002T225015Z-a30c",
+  "brd": {
+    "spec_version": "v1.0",
+    "version": "1.0",
+    "sha256": "99cd179f01001c876e2798a15b1121c328f706f903842535516019226b83ba20"
+  },
+  "observations": 160,
+  "reconciliation_at_record_time": {
+    "PASS": 133,
+    "MISMATCH": 1
+  },
+  "aut_base_url": "https://everdemo-demo.onrender.com",
+  "api_runner": "hyperexecute",
+  "ui": true,
+  "browsers": [
+    "chrome",
+    "webkit"
+  ]
+}

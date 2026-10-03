@@ -14,8 +14,14 @@ from stlc.aut.client import AutClient
 from stlc.brd import ingest
 from stlc.config import default_rules
 from stlc.demo.controller import ForeignFlags, LockHeld, RunLock, controlled_run
+from stlc.demo.record import save_fixtures
 from stlc.execution.api_runner import decision_values, observe
-from stlc.execution.hyperexecute_adapter import parse_artifacts, render_yaml, selection
+from stlc.execution.hyperexecute_adapter import (
+    UI_SERVICING_KINDS,
+    parse_artifacts,
+    render_yaml,
+    selection,
+)
 from stlc.execution.kane_adapter import objective, ui_values
 from stlc.execution.live import _fill_missing
 from stlc.execution.vendor_stage import stage_vendor
@@ -264,15 +270,59 @@ def test_objective_uses_scenario_inputs_and_persona_prefill(scenarios):
     persona_ids = load_catalog()["ui_persona_ids"]
     uw = next(s for s in scenarios if s.kind == "underwriting" and "ui" in s.tiers)
     text = objective(uw, BASE, persona_ids)
-    assert uw.inputs["credit_score"] in text and "apply?persona=ava-approve-clean" in text
+    assert uw.inputs["credit_score"] == "580" and "'in-creditScore' to 580" in text
+    assert "apply?persona=ava-approve-clean" in text and "'bank-continue'" in text
     ravi = next(s for s in scenarios if s.inputs.get("customer_id") == "C1005")
-    assert "user_good" in objective(ravi, BASE, persona_ids)
+    ravi_text = objective(ravi, BASE, persona_ids)
+    assert "'skip-bank'" in ravi_text and "'bank-continue'" in ravi_text  # unverified, then link
 
 
 def test_ui_values_treat_none_as_not_shown(scenarios):
     persona = next(s for s in scenarios if s.kind == "persona_flow")
-    vals = ui_values({"decision": "Decline", "apr": "none", "amount": "None", "url": "x"}, persona)
+    stored = {"decision_value": "Decline", "decision_apr": "none", "approved_amount": "None"}
+    vals = ui_values({**stored, "decision": "WRONG", "url": "x"}, persona)  # Kane's names only
     assert vals == {"decision": "Decline", "apr": "", "amount": ""}
+
+
+def test_confirm_control_visibility_is_normalized(scenarios):
+    dc = next(s for s in scenarios if s.kind == "cash_advance_double_confirm")
+
+    def cc(raw):
+        return ui_values({"confirm_button_count": raw}, dc)["confirm_control"]
+
+    assert ui_values({"confirm_button_count": "0", "new_balance": "$1.00"}, dc) == {
+        "confirm_control": "absent",
+        "new_balance": "$1.00",
+    }
+    assert (cc("2"), cc("false"), cc("True")) == ("present", "absent", "present")
+
+
+def test_kane_variables_are_named_after_the_element(scenarios):
+    from stlc.execution.kane_adapter import harness_fields, kane_var
+
+    payment = next(s for s in scenarios if s.kind == "payment" and "ui" in s.tiers)
+    assert kane_var("payment", "principal") == "payment_principal"
+    assert "principal=payment_principal" in harness_fields(payment)
+    persona_ids = load_catalog()["ui_persona_ids"]
+    assert "as 'payment_principal'" in objective(payment, BASE, persona_ids)
+    assert kane_var("persona_flow", "decision_after_plaid") == "decision_value_after_plaid"
+
+
+def test_every_ui_flow_ends_on_a_testid_check_not_a_visual_one(scenarios):
+    persona_ids = load_catalog()["ui_persona_ids"]
+    for s in (s for s in scenarios if "ui" in s.tiers):
+        last = objective(s, BASE, persona_ids).rsplit("Verify", 1)[1]
+        assert "data-testid" in last, s.id
+
+
+def test_objectives_never_ask_kane_for_a_fallback_branch(scenarios):
+    """An untaken fallback ("otherwise store ...") is exported as a runtime Kane call."""
+    persona_ids = load_catalog()["ui_persona_ids"]
+    for s in (s for s in scenarios if "ui" in s.tiers):
+        text = objective(s, BASE, persona_ids).lower()
+        assert "otherwise" not in text and "store 'none'" not in text, s.id
+        if s.kind in ("persona_flow", "underwriting"):
+            assert "stop there" in text and "do not accept the offer" in text
 
 
 # --- HyperExecute ------------------------------------------------------------------------------
@@ -292,12 +342,16 @@ def test_rendered_yaml_carries_no_credentials():
     assert "{{ checksum" in y
 
 
-def test_selection_runs_servicing_as_one_task(scenarios):
+def test_selection_runs_everything_on_the_shared_loan_as_one_task(scenarios):
     api = [s for s in scenarios if "api" in s.tiers]
-    ui = [s for s in scenarios if "ui" in s.tiers][:2]
+    ui = [s for s in scenarios if "ui" in s.tiers]
     lines = selection(api, ui, ["chrome", "webkit"])
-    assert lines.count("api servicing") == 1
-    assert sum(ln.startswith("ui ") for ln in lines) == 4
+    portal = {s.id for s in ui if s.kind in UI_SERVICING_KINDS}
+    apply_flows = [s for s in ui if s.id not in portal]
+    assert portal and lines.count("servicing") == 1
+    assert not any(ln.split()[1] in portal for ln in lines if ln.startswith("ui "))
+    assert sum(ln.startswith("ui ") for ln in lines) == 2 * len(apply_flows)
+    assert not any(ln == "api servicing" for ln in lines)
 
 
 def test_retried_ui_tasks_become_numbered_attempts(tmp_path):
@@ -345,8 +399,23 @@ def test_every_planned_observation_exists_even_if_nothing_returned(scenarios):
 # --- vendor patches ----------------------------------------------------------------------------
 
 
-def test_patches_apply_and_remove_credentials_from_command_lines(tmp_path):
-    d = stage_vendor(tmp_path / "v")
+@pytest.fixture
+def in_repo_dir():
+    """A staging dir INSIDE this git repo (like runs/<id>/work), where a naive `git apply`
+    silently skips files."""
+    import shutil
+    import uuid
+
+    from stlc.config import REPO_ROOT
+
+    d = REPO_ROOT / "runs" / f"_test_stage_{uuid.uuid4().hex[:8]}"
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.mark.parametrize("where", ["outside_repo", "inside_repo"])
+def test_patches_apply_and_remove_credentials_from_command_lines(tmp_path, in_repo_dir, where):
+    d = stage_vendor(tmp_path / "v" if where == "outside_repo" else in_repo_dir)
     replay = (d / "ci" / "kane_replay.py").read_text("utf-8")
     record = (d / "ci" / "kane_record.py").read_text("utf-8")
     agent = (d / "ci" / "agent.py").read_text("utf-8")
@@ -374,3 +443,331 @@ def test_he_workdir_never_ships_the_demo_package(tmp_path, scenarios, monkeypatc
     assert (d / "src" / "stlc" / "execution" / "api_runner.py").exists()
     assert not (d / "src" / "stlc" / "demo").exists()
     assert Path(d / "reports" / "pytest_selection.txt").read_text("utf-8").strip()
+
+
+def test_fetch_unpacks_observations_and_retries_until_ready(tmp_path, monkeypatch):
+    import io
+    import types
+    import zipfile
+
+    from stlc.execution import hyperexecute_adapter as hx
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        obs = {
+            "scenario_id": "SC-001",
+            "scenario_key": "k",
+            "tier": "api",
+            "status": "ok",
+            "values": {"decision": "Approve"},
+            "engine": "http",
+            "source": "live",
+        }
+        z.writestr("TestReports/HYPL-1/reports/obs_api_SC-001.json", json.dumps(obs))
+        z.writestr("TestReports/HYPL-1/reports/junk.log", "ignored")
+    calls = {"n": 0}
+
+    def download(job, name, user, key):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("404 not ready")
+        assert (job, name) == ("job-9", "TestReports")
+        return buf.getvalue()
+
+    monkeypatch.setattr(
+        hx, "_load_vendored", lambda d, n: types.SimpleNamespace(_download=download)
+    )
+    monkeypatch.setenv("LT_USERNAME", "u")
+    monkeypatch.setenv("LT_ACCESS_KEY", "secret-key-value")
+    runner = hx.HyperExecuteRunner(tmp_path, BASE, ["chrome"])
+    (tmp_path / "reports").mkdir()
+    runner.job_id = "job-9"
+    out = runner.fetch(attempts=3, wait_s=0)
+    assert calls["n"] == 2
+    assert [(o.scenario_id, o.status, o.ref) for o in out] == [
+        ("SC-001", "ok", "hyperexecute:job-9")
+    ]
+    assert "secret-key-value" not in (tmp_path / "reports" / "fetch.log").read_text("utf-8")
+
+
+# --- recording ---------------------------------------------------------------------------------
+
+
+def _bundle(tmp_path, obs):
+    b = {
+        "run": {"run_id": "run-x", "brd": {"version": "1.0"}},
+        "observations": obs,
+        "reconciliation": [],
+    }
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(b), encoding="utf-8")
+    return path
+
+
+def _o(sc, status, browser="chrome", attempt=1):
+    return {
+        "scenario_id": sc,
+        "tier": "ui",
+        "engine": "playwright",
+        "browser": browser,
+        "attempt": attempt,
+        "status": status,
+        "source": "live",
+        "values": {},
+    }
+
+
+def test_clean_baseline_refuses_a_source_that_never_passed(tmp_path):
+    path = _bundle(
+        tmp_path, [_o("SC-1", "ok"), _o("SC-2", "error"), _o("SC-2", "error", attempt=2)]
+    )
+    with pytest.raises(RuntimeError, match="SC-2 ui:playwright:chrome"):
+        save_fixtures(path, "none", {}, root=tmp_path / "replay")
+    assert not (tmp_path / "replay" / "none").exists()
+
+
+def test_retry_that_passes_is_recorded_and_bug_presets_keep_errors(tmp_path):
+    flaky = [_o("SC-1", "error", "webkit"), _o("SC-1", "ok", "webkit", attempt=2)]
+    assert save_fixtures(_bundle(tmp_path, flaky), "none", {}, root=tmp_path / "r").is_dir()
+    broken = [_o("SC-1", "ok"), _o("SC-2", "error", "webkit")]
+    dest = save_fixtures(_bundle(tmp_path, broken), "flaky", {}, root=tmp_path / "r")
+    assert len((dest / "observations.jsonl").read_text("utf-8").splitlines()) == 2
+
+
+def test_servicing_task_is_serial_resets_around_attempts_and_retries(tmp_path, monkeypatch):
+    from stlc.execution import api_runner, he_task
+
+    (tmp_path / "he").mkdir()
+    (tmp_path / "he" / "servicing.json").write_text(
+        json.dumps(
+            {
+                "browsers": ["chrome", "webkit"],
+                "max_retries": 1,
+                "ui": [{"id": "SC-6", "loan_id": "L1"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUT_BASE_URL", BASE)
+    calls: list[str] = []
+    monkeypatch.setattr(api_runner, "main", lambda argv: calls.append("api " + argv[1]) or 0)
+
+    class FakeAut:
+        def __init__(self, url):
+            pass
+
+        def reset_loan(self, loan):
+            calls.append("reset " + loan)
+
+    monkeypatch.setattr("stlc.aut.client.AutClient", FakeAut)
+    codes = iter([0, 1, 0])  # chrome passes; webkit fails once, passes on retry
+
+    def fake_run(cmd, check):
+        calls.append(" ".join(cmd[-3:]))
+        return subprocess.CompletedProcess(cmd, next(codes))
+
+    monkeypatch.setattr(he_task.subprocess, "run", fake_run)
+    assert he_task.main(["servicing"]) == 0
+    assert calls == [
+        "api servicing",
+        "reset L1",
+        "ui SC-6 chrome",
+        "reset L1",
+        "reset L1",
+        "ui SC-6 webkit",
+        "reset L1",
+        "reset L1",
+        "ui SC-6 webkit",
+        "reset L1",
+    ]
+
+
+def test_hung_tool_with_lingering_child_is_killed_on_time(tmp_path):
+    """A wedged kane-cli leaves children holding its output; the wait must still return."""
+    import sys
+    import time
+
+    from stlc.execution.kane_adapter import _run_tree
+
+    child = (
+        "import subprocess, sys, time; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "print('started', flush=True); time.sleep(60)"
+    )
+    t0 = time.time()
+    out, _, timed_out = _run_tree([sys.executable, "-c", child], tmp_path, None, 3, tmp_path)
+    assert timed_out and "started" in out and time.time() - t0 < 30
+
+
+def test_kane_values_come_from_the_resolved_branch_only():
+    from stlc.execution.kane_adapter import session_values
+
+    def op(name, value, status="success"):
+        return {
+            "operations": [
+                {"query_variable_name": name, "query_variable_value": value, "status": status}
+            ]
+        }
+
+    execution = {
+        "instructions": [
+            {
+                "children": [
+                    {
+                        "content_type": "conditional_block",
+                        "resolved_branch_index": 0,
+                        "branches": [{"passed": True, "children": [op("decision", "Approve")]}],
+                    },
+                    {
+                        "content_type": "conditional_block",
+                        "resolved_branch_index": 1,
+                        "branches": [
+                            {"passed": True, "children": [op("apr", "WRONG")]},
+                            {"passed": True, "children": [op("amount", "$1.00")]},
+                        ],
+                    },
+                    {
+                        "content_type": "conditional_block",
+                        "resolved_branch_index": 0,
+                        "branches": [{"passed": False, "children": [op("tier", "X")]}],
+                    },
+                    op("failed_read", "x", status="error"),
+                ]
+            }
+        ]
+    }
+    assert session_values(execution) == {"decision": "Approve", "amount": "$1.00"}
+
+
+def test_branch_shim_supplies_kanes_stored_value(monkeypatch):
+    from testmu._helpers import assertion
+
+    from stlc.execution import ui_harness
+
+    seen = []
+
+    async def original(sub_checks):
+        seen.extend(sub_checks)
+        return sub_checks
+
+    monkeypatch.setattr(assertion, "_resolve_sub_checks", original)
+    monkeypatch.setattr(assertion, "_stlc_shim", False, raising=False)
+    ui_harness._read_stored_branch_values()
+    checks = [
+        {"stored_value": "{{cp_1}}", "expected_value": "true"},
+        {"stored_value": "{{a}}", "extracted_value": "{{b}}"},
+    ]
+    with pytest.raises(StopIteration):  # no event loop: it never awaits anything real
+        assertion._resolve_sub_checks(checks).send(None)
+    assert seen[0]["extracted_value"] == "{{cp_1}}"
+    assert seen[1]["extracted_value"] == "{{b}}"  # an explicit extracted_value is never replaced
+
+
+def test_only_a_complete_replayable_authoring_is_replayed(tmp_path, scenarios, monkeypatch):
+    from stlc.execution import kane_adapter
+
+    persona = next(s for s in scenarios if s.kind == "persona_flow")
+    full = {kane_adapter.kane_var(persona.kind, f): "x" for f in persona.fields_for("ui")}
+    reads = {
+        kane_adapter.kane_var(persona.kind, f): kane_adapter.testid_for(persona.kind, f)
+        for f in persona.fields_for("ui")
+    }
+
+    def read(var, testid):
+        loc = f'[data-testid="{testid}"]'
+        return f"set_var('{var}', await testmu.textual_analyzer(page, locators=['{loc}']))"
+
+    nl = chr(10)
+    good = nl.join(read(v, tid) for v, tid in reads.items()) + nl
+    wrong_anchor = nl.join(read(v, "decision-apr") for v in reads) + nl
+    vision_on_decision = good + "await testmu.vision_query(page, 'decision-value shown', '')" + nl
+    vision_on_other = "await testmu.vision_query(page, 'chat-panel shown', '')" + nl
+    (tmp_path / "vendor").mkdir()
+    cases = [
+        ("failed", full, "await page.click('a')", False),  # failed run: partial export
+        ("passed", {}, "await page.click('a')", False),  # nothing stored
+        ("passed", full, vision_on_decision, False),  # a planned field checked by vision
+        ("passed", full, wrong_anchor, False),  # everything, incl. the anchor, misread
+        ("passed", full, good, True),
+        # a defect removed the APR and amount: the absence is the finding, not a failure
+        ("passed", {"decision_value": "Decline"}, good, True),
+        ("passed", full, good + vision_on_other, True),  # vision on an unplanned element
+    ]
+    for i, (status, stored, code, replayed) in enumerate(cases):
+        export = tmp_path / f"export{i}"
+        export.mkdir()
+        (export / "test.py").write_text(code, encoding="utf-8")
+        result = {
+            "status": status,
+            "summary": "x",
+            "code_export_dir": str(export),
+            "final_state": stored,
+        }
+        monkeypatch.setattr(
+            kane_adapter,
+            "_run_tree",
+            lambda *a, r=result, **k: ("@@RESULT@@" + json.dumps(r), "", False),
+        )
+        kane = kane_adapter.KaneUI(tmp_path / f"w{i}", BASE)
+        (tmp_path / f"w{i}" / "vendor").mkdir(parents=True)
+        obs = kane._run_one(persona)
+        assert (persona.id in kane.exports) is replayed, i
+        assert obs.status == ("ok" if replayed else "error"), i
+        attempts = 1 + kane_adapter.AUTHORING_RETRIES
+        assert len(obs.raw["authoring_retries"]) == (0 if replayed else attempts), i
+
+
+def test_a_misread_non_anchor_field_is_dropped_not_replayed(tmp_path, scenarios, monkeypatch):
+    from stlc.execution import kane_adapter
+
+    persona = next(s for s in scenarios if s.kind == "persona_flow" and "amount" in s.expected)
+    nl = chr(10)
+    source = (
+        "set_var('decision_value', x(locators=['[data-testid=\"decision-value\"]']))"
+        + nl
+        + "set_var('decision_apr', x(locators=['[data-testid=\"decision-value\"]']))"
+        + nl
+    )  # APR misread from the decision; amount never stored (absent on screen)
+    assert kane_adapter.misanchored_fields(source, persona) == ["apr"]
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "test.py").write_text(source, encoding="utf-8")
+    result = {
+        "status": "passed",
+        "code_export_dir": str(export),
+        "final_state": {"decision_value": "Approve", "decision_apr": "Approve"},
+    }
+    monkeypatch.setattr(
+        kane_adapter, "_run_tree", lambda *a, **k: ("@@RESULT@@" + json.dumps(result), "", False)
+    )
+    (tmp_path / "vendor").mkdir()
+    kane = kane_adapter.KaneUI(tmp_path, BASE)
+    obs = kane._run_one(persona)
+    assert obs.status == "ok" and obs.values == {"decision": "Approve"}
+    assert obs.raw["dropped_fields"] == ["apr"]
+    assert not any(p.startswith("apr=") for p in kane.harness_fields(persona))
+
+
+def test_label_anchored_first_payment_is_accepted(scenarios):
+    from stlc.execution.kane_adapter import misanchored_fields
+
+    adv = next(s for s in scenarios if s.kind == "cash_advance" and "ui" in s.tiers)
+    line = (
+        "set_var('first_payment_amount', x(locators=['internal:text=\"First payment $921.33\"']))"
+    )
+    assert "first_payment" not in misanchored_fields(line, adv)
+
+
+def test_decision_read_through_its_container_is_reduced_to_the_decision_word(scenarios):
+    from stlc.execution.backend import ui_value
+    from stlc.execution.kane_adapter import misanchored_fields
+
+    assert ui_value("decision", "DECISION Counter-Offer") == "Counter-Offer"
+    assert ui_value("decision_after_plaid", "Decision: RFAI") == "RFAI"
+    assert ui_value("decision", "Approve or Decline") == "Approve or Decline"  # ambiguous
+    assert ui_value("apr", "DECISION Approve") == "DECISION Approve"  # only decision fields
+    persona = next(s for s in scenarios if s.kind == "persona_flow")
+    loc = 'internal:testid=[data-testid="decision-outcome"s]'
+    line = f"set_var('decision_value', x(locators=['{loc}']))"
+    assert "decision" not in misanchored_fields(line, persona)

@@ -24,6 +24,7 @@ _PATTERNS = [
     re.compile(r"(?i)(x-api-key:\s*)(\S+)"),
     re.compile(r"(sk-ant-[A-Za-z0-9_\-]{8,})"),
     re.compile(r"(?i)(https?://)([^/\s:@]+):([^@\s/]+)@"),  # user:pass@host
+    re.compile(r"(/share/)([A-Za-z0-9_\-]{12,})"),  # TestMu share link: a bearer URL
 ]
 
 

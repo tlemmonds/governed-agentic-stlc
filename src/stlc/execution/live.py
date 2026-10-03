@@ -30,8 +30,8 @@ class LiveBackend:
         ui: bool = True,
         browsers: tuple[str, ...] = ("chrome", "webkit"),
         concurrency: int = 10,
-        ui_action_timeout_ms: int = 3000,
-        kane_workers: int = 3,
+        ui_action_timeout_ms: int = 15000,
+        kane_workers: int = 1,  # local kane-cli runs share one browser (D12)
     ):
         self.name = f"live:{api_runner}" + ("+kane" if ui else "")
         self.base_url, self.api_runner, self.ui, self.browsers = (
@@ -73,7 +73,7 @@ class LiveBackend:
                     concurrency=self.concurrency,
                     ui_action_timeout_ms=self.ui_action_timeout_ms,
                 )
-                fields = {s.id: list(s.fields_for("ui")) for s in he_ui}
+                fields = {s.id: kane.harness_fields(s) for s in he_ui}
                 he.stage(api if self.api_runner == "hyperexecute" else [], he_ui, exports, fields)
                 he.submit()
                 self.job_id = he.job_id

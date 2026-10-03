@@ -6,8 +6,8 @@ stale value), runs the original test function with the bindings' own session (lo
 Chromium, or the LambdaTest grid with ``LT_BROWSER`` for WebKit and other engines), reads the
 values Kane's code stored, and writes one Observation per attempt.
 
-A UI responsiveness budget (``TESTMU_ACTION_TIMEOUT_MS``) applies to every browser, so a
-browser that is markedly slower to render a result fails on that browser only.
+Timing is Kane's: the export keeps the waits Kane authored, so a browser that renders a result
+markedly later than the authoring browser fails, or passes only on retry, on that browser only.
 """
 
 from __future__ import annotations
@@ -54,6 +54,30 @@ def _use_local_engine(engine: str) -> None:
     _session._create_page = create_page
 
 
+def _read_stored_branch_values() -> None:
+    """Interop shim: kane-cli 0.8.16 exports a branch condition's observed value under
+    ``stored_value``; bindings 0.1.42-0.1.44 read only ``extracted_value``, so every exported
+    branch resolves "" against its expected value and takes the false path. Supply the missing
+    key from the one Kane wrote; nothing else about the check changes. Reported upstream."""
+    from testmu._helpers import assertion
+
+    if getattr(assertion, "_stlc_shim", False):
+        return
+    original = assertion._resolve_sub_checks
+
+    async def resolve(sub_checks):
+        fixed = [
+            {**sc, "extracted_value": sc["stored_value"]}
+            if not sc.get("extracted_value") and sc.get("stored_value")
+            else sc
+            for sc in sub_checks
+        ]
+        return await original(fixed)
+
+    assertion._resolve_sub_checks = resolve
+    assertion._stlc_shim = True
+
+
 def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
     os.environ.setdefault("TESTMU_HEADLESS", "true")
     os.environ["TESTMU_RUN_TARGET"] = "local"
@@ -68,8 +92,10 @@ def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
         from testmu import _test_state, _vars
 
         _use_local_engine(ENGINES[browser.lower()])
-        for f in fields:
-            _vars._variable_store.pop(f, None)  # drop authoring-time seeds
+        _read_stored_branch_values()
+        names = dict(f.split("=", 1) if "=" in f else (f, f) for f in fields)
+        for var_name in names.values():
+            _vars._variable_store.pop(var_name, None)  # drop authoring-time seeds
         original = ns["test"].__wrapped__
         verdict: dict = {}
 
@@ -82,8 +108,21 @@ def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
         testmu.run(harness_test)
         if verdict.get("failed"):
             status, error = "error", f"step failed: {verdict.get('error')}"[:500]
-        values = {f: str(_vars._variable_store[f]) for f in fields if f in _vars._variable_store}
-        values = {k: ("" if v.strip().lower() == "none" else v.strip()) for k, v in values.items()}
+        from stlc.execution.backend import ANCHOR_FIELDS, ui_value
+
+        store = _vars._variable_store
+        values = {f: ui_value(f, store[v]) for f, v in names.items() if v in store}
+        unobserved = [f for f in names if not values.get(f)]
+        anchors = [f for f in unobserved if f in ANCHOR_FIELDS]
+        if status == "ok" and anchors:
+            # The result screen did not render in time: a failed attempt, so the retry history
+            # shows a browser that renders results late (stability, never a pass).
+            status, error = "error", f"not observed: {', '.join(anchors)}"
+        elif status == "ok":
+            # The screen rendered without these elements. The export's presence check is a DOM
+            # read (vision on planned fields is rejected at authoring), so this is an observed
+            # absence ("not shown"), compared like any other value.
+            values.update({f: "" for f in unobserved})
     except BaseException as exc:  # noqa: BLE001 - a crash is evidence
         status, error = "error", f"{type(exc).__name__}: {exc}"[:500]
     return {
@@ -95,7 +134,7 @@ def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    """``python -m stlc.execution.ui_harness <test.py> <SC-id> <key> <browser> <fields,csv>``"""
+    """``python -m stlc.execution.ui_harness <test.py> <SC-id> <key> <browser> <f=var,...>``"""
     test_py, sc_id, key, browser, fields = argv
     result = run_export(Path(test_py), browser, [f for f in fields.split(",") if f])
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
