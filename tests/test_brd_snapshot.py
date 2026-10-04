@@ -24,12 +24,9 @@ def snapdir(tmp_path):
 
 
 def _bumped(html: str) -> str:
-    """A v1.0.1 BRD with AC-03 aligned to the FR-S6 amendment (what the AUT owner ships)."""
-    return html.replace("Version <b>1.0</b>", "Version <b>1.0.1</b>").replace(
-        "An amount below $10 or above available credit is rejected",
-        "An amount below $10, or whose draw (amount + 10% fee) exceeds available credit, "
-        "is rejected",
-    )
+    """A synthetic v1.0.2 of the current BRD (v1.0.1, which the AUT owner shipped)."""
+    assert "Version <b>1.0.1</b>" in html
+    return html.replace("Version <b>1.0.1</b>", "Version <b>1.0.2</b>")
 
 
 def test_committed_manifest_is_consistent():
@@ -42,15 +39,15 @@ def test_committed_manifest_is_consistent():
 
 def test_new_version_becomes_current_and_rederives_variant(snapdir, tmp_path):
     src = tmp_path / "brd.html"
-    src.write_text(_bumped(load_snapshot("v1.0", snapdir)), encoding="utf-8")
+    src.write_text(_bumped(load_snapshot("v1.0.1", snapdir)), encoding="utf-8")
     entry = snapshot(str(src), directory=snapdir)
 
-    assert entry.brd_version == "1.0.1" and entry.file == "brd_v1.0.1.html"
+    assert entry.brd_version == "1.0.2" and entry.file == "brd_v1.0.2.html"
     manifest = load_manifest(snapdir)
-    assert manifest.current == "v1.0.1"
-    assert "v1.0" in manifest.versions  # old version kept, not overwritten
-    assert manifest.versions["pre_correction"].derived_from == "v1.0.1"
-    assert resolve_version("current", snapdir) == "v1.0.1"
+    assert manifest.current == "v1.0.2"
+    assert {"v1.0", "v1.0.1"} <= set(manifest.versions)  # old versions kept, not overwritten
+    assert manifest.versions["pre_correction"].derived_from == "v1.0.2"
+    assert resolve_version("current", snapdir) == "v1.0.2"
     variant = load_snapshot("pre_correction", snapdir)
     assert "draw (amount + 10% fee)" in variant and "$142.41" in variant
 

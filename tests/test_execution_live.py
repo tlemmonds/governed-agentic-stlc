@@ -771,3 +771,38 @@ def test_decision_read_through_its_container_is_reduced_to_the_decision_word(sce
     loc = 'internal:testid=[data-testid="decision-outcome"s]'
     line = f"set_var('decision_value', x(locators=['{loc}']))"
     assert "decision" not in misanchored_fields(line, persona)
+
+
+def test_flags_changed_during_the_run_discard_its_evidence(aut, tmp_path):
+    """Another process cleared our preset mid-run (it happened on 2026-10-04): the evidence
+    no longer belongs to the preset, so the controller raises and the caller records nothing."""
+    from stlc.demo.controller import PresetDrift
+
+    def run():
+        aut.enabled.clear()  # someone else's cleanup hits the shared AUT
+        return "evidence"
+
+    with pytest.raises(PresetDrift, match="expected \['B01', 'B08', 'B09'\], found \[\]"):
+        controlled_run(
+            BASE,
+            "demo-red",
+            run,
+            transport=httpx.MockTransport(aut.handler),
+            log=lambda m: None,
+            lock_path=tmp_path / "l",
+            state_path=tmp_path / "s",
+        )
+    assert aut.enabled == set()  # still cleared on the way out
+
+
+def test_a_run_never_deletes_a_lock_it_no_longer_holds(tmp_path):
+    path = tmp_path / "lock"
+    first = RunLock(path)
+    first.acquire()
+    path.unlink()  # removed by hand while the first run was still going
+    second = RunLock(path)
+    second.acquire()
+    first.release()
+    assert path.exists() and second.holder()["token"] == second.token
+    second.release()
+    assert not path.exists()

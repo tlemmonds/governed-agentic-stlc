@@ -14,6 +14,7 @@ import os
 import socket
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,10 @@ STALE_AFTER_S = 2 * 3600
 
 class ControllerError(RuntimeError):
     pass
+
+
+class PresetDrift(ControllerError):
+    """The AUT's flags at the end of a run differ from the preset applied at its start."""
 
 
 class LockHeld(ControllerError):
@@ -104,6 +109,7 @@ class RunLock:
 
     def __init__(self, path: Path = LOCK_PATH, stale_after_s: int = STALE_AFTER_S):
         self.path, self.stale_after_s, self.held = Path(path), stale_after_s, False
+        self.token = uuid.uuid4().hex
 
     def _is_stale(self) -> bool:
         try:
@@ -138,6 +144,7 @@ class RunLock:
                 json.dump(
                     {
                         "pid": os.getpid(),
+                        "token": self.token,
                         "host": socket.gethostname(),
                         "epoch": time.time(),
                         "started": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -149,8 +156,11 @@ class RunLock:
         raise LockHeld("could not acquire the demo lock")
 
     def release(self) -> None:
+        # Delete the lock only while it is still ours: if it was removed and re-taken by a
+        # newer run meanwhile, deleting it would let a third run overlap that one.
         if self.held:
-            self.path.unlink(missing_ok=True)
+            if self.holder().get("token") == self.token:
+                self.path.unlink(missing_ok=True)
             self.held = False
 
     def __enter__(self) -> RunLock:
@@ -210,7 +220,16 @@ def controlled_run(
                 raise ControllerError(f"preset {preset} not applied: AUT reports {sorted(active)}")
             aut.warm_up()
             log(f"preset {preset!r} active ({', '.join(sorted(active)) or 'no flags'})")
-            return run()
+            result = run()
+            after = bugs.enabled()
+            if after != active:
+                # AUT flag state is global: something changed it while we ran, so the evidence
+                # does not belong to this preset. Fail loudly; the caller records nothing.
+                raise PresetDrift(
+                    f"AUT flags changed during the run: preset {preset!r} expected "
+                    f"{sorted(active)}, found {sorted(after)} afterwards; evidence discarded"
+                )
+            return result
         finally:
             try:
                 bugs.clear()

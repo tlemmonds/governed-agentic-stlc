@@ -1,5 +1,5 @@
 {
-  "current": "v1.0",
+  "current": "v1.0.1",
   "versions": {
     "v1.0": {
       "file": "brd_v1.0.html",
@@ -12,12 +12,21 @@
     },
     "pre_correction": {
       "file": "brd_pre_correction.html",
-      "sha256": "94999a1e32fb4309724c3267971750666f3c859c3decd93d73dce36ba44ee4b6",
-      "source": "derived:v1.0",
-      "fetched_at": "2026-10-02T17:40:00+00:00",
-      "brd_version": "1.0",
-      "derived_from": "v1.0",
-      "derivation": "make_pre_correction(v1.0): NEG-38 restored to the original $142.41 wording and the §12c correction section removed"
+      "sha256": "6a704647bf882424803af5de155e2b8b3df621c5d67531bc274d958d385c2755",
+      "source": "derived:v1.0.1",
+      "fetched_at": "2026-10-04T18:27:00+00:00",
+      "brd_version": "1.0.1",
+      "derived_from": "v1.0.1",
+      "derivation": "make_pre_correction(v1.0.1): NEG-38 restored to the original $142.41 wording and the §12c correction section removed"
+    },
+    "v1.0.1": {
+      "file": "brd_v1.0.1.html",
+      "sha256": "3de0e4ec59355f8f902ab64ac4e0ce4769922952506126f6f501a22d74880e7a",
+      "source": "https://everdemo.onrender.com/brd.html",
+      "fetched_at": "2026-10-04T18:27:00+00:00",
+      "brd_version": "1.0.1",
+      "derived_from": null,
+      "derivation": null
     }
   }
 }

@@ -197,7 +197,8 @@ def objective(s: Scenario, base_url: str, persona_ids: dict[str, str]) -> str:
             f"On the page that follows, {_store(s.kind, 'new_balance')}; then "
             # The confirm button has no data-testid (NFR-03's deliberate churn spot): count it
             # by accessible name, a DOM read, so replay never needs a cloud vision query.
-            "store the number of buttons whose accessible name is 'Confirm cash advance' as "
+            "count, with a query of the page's DOM (not from the screenshot), the button "
+            "elements whose text is exactly 'Confirm cash advance', and store that number as "
             "'confirm_button_count'. Verify that the element with data-testid 'new-balance' is "
             "displayed."
         )

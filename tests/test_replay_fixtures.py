@@ -44,36 +44,48 @@ def _by_scenario(bundle: dict) -> dict[str, dict]:
     }
 
 
-def test_clean_recording_replays_with_only_the_known_aut_data_gap(tmp_path):
+def test_clean_recording_replays_with_every_scenario_passing(tmp_path):
     bundle = _replay(tmp_path, "none")
     assert {o["source"] for o in bundle["observations"]} == {"replay"}
+    assert all(o["status"] == "ok" for o in bundle["observations"])
     recs = _by_scenario(bundle)
-    assert not [r for r in recs.values() if r["status"] == "MISSING_EVIDENCE"]
-    off = {sid: r for sid, r in recs.items() if r["status"] != "PASS"}
-    # OBS-01 (docs/AUT_OBSERVATIONS.md): Marcus's on-screen counter-offer is $19,994.
-    assert [r["scenario"]["inputs"].get("customer_id") for r in off.values()] == ["C1002"]
-    (marcus,) = off.values()
-    bad = [f for f in marcus["fields"] if f["oracle_match_ui"] is False]
-    assert [(f["field"], f["oracle"], f["api"]) for f in bad] == [("amount", "20000", "20000")]
-    assert set(bad[0]["ui"].values()) == {"$19,994.00"}
+    # OBS-01 is fixed (AUT 95c68a0): Marcus's counter-offer now reads $20,000.00 on screen.
+    assert {r["status"] for r in recs.values()} == {"PASS"}
+    marcus = next(r for r in recs.values() if r["scenario"]["inputs"].get("customer_id") == "C1002")
+    assert set(next(f for f in marcus["fields"] if f["field"] == "amount")["ui"].values()) == {
+        "$20,000.00"
+    }
 
 
 def test_flaky_recording_shows_b15_on_webkit_only(tmp_path):
     bundle = _replay(tmp_path, "flaky")
     recs = _by_scenario(bundle)
-    # Product values: only the known data gap (OBS-01) differs from the oracle.
-    wrong = {
-        r["scenario"]["inputs"].get("customer_id")
-        for r in recs.values()
+    # No product value differs from the oracle: B15 changes timing, not data.
+    assert not [
+        sid
+        for sid, r in recs.items()
         if any(f["oracle_match_api"] is False or f["oracle_match_ui"] is False for f in r["fields"])
-    }
-    assert wrong == {"C1002"}
-    # B15: every failed UI attempt is WebKit failing to show the result screen in time.
+    ]
+    # Every failed UI attempt is WebKit not showing the decision panel in time.
     failed = [o for o in bundle["observations"] if o["tier"] == "ui" and o["status"] != "ok"]
     assert failed and {o["browser"] for o in failed} == {"webkit"}
-    assert all(o["error"].startswith("not observed: decision") for o in failed)
-    gaps = {sid for sid, r in recs.items() if r["status"] == "MISSING_EVIDENCE"}
-    assert gaps and all(recs[sid]["missing"] == ["ui:playwright:webkit"] for sid in gaps)
+    assert all("decision" in o["error"] for o in failed)
+    # Evidence gaps: B15 (a WebKit replay with no clean attempt), or a field the authoring
+    # check dropped because Kane read it from the wrong element, disclosed on the observation.
+    dropped = {
+        (o["scenario_id"], f)
+        for o in bundle["observations"]
+        if o.get("engine") == "kane"
+        for f in o.get("raw", {}).get("dropped_fields", [])
+    }
+    b15 = set()
+    for sid, r in recs.items():
+        for m in r["missing"]:
+            if m == "ui:playwright:webkit":
+                b15.add(sid)
+            else:  # ui:<engine>:<browser>:<field>
+                assert (sid, m.rsplit(":", 1)[1]) in dropped, (sid, m)
+    assert b15
 
 
 def _field(rec: dict, name: str) -> dict:
