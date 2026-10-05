@@ -167,8 +167,11 @@ user story 169"*, and the console:
 
 1. fetches that work item from Azure DevOps (set `ADO_ORG_URL`, `ADO_PROJECT`, `ADO_PAT` in `.env`;
    the PAT needs Work Items: Read);
-2. shows its title, description, acceptance criteria and tags, and the BRD requirements it names
-   (e.g. `AC-02` in an acceptance criterion or a tag), with each one's status from the latest run;
+2. shows its title, description and tags, and under **each acceptance criterion** the test cases
+   already in this repo that cover it: the scenarios (`SC-###`) for the BRD requirements the
+   criterion links to, with expected values, tier and latest result (labelled with that run's bug
+   preset). Links come from BRD IDs named in the story, or from `config/story_links.yaml` for
+   stories that don't name them (story 169 today). Nothing creates test cases;
 3. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
 With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with the **intake agent** (Claude Opus 5.5).
@@ -180,7 +183,7 @@ AUT flags. Each conversation has its own hash-chained audit log under `runs/_con
 a key, the box falls back to a pattern match on story numbers. Person fields (assigned to, created by) are never
 fetched into the console, and a story that names no BRD requirement is flagged as untraceable.
 
-The console also lets you:
+Runs live on their own page (**Runs** in the header). The console also lets you:
 
 - start a run and follow its event stream (the hash-chained audit log) as it happens;
 - answer HITL-1, HITL-2a (approve, edit as JSON, or reject) and HITL-2b (sign or override,

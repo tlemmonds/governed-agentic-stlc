@@ -61,6 +61,8 @@ class Story(BaseModel):
     url: str | None = None
     requirements: list[str] = Field(default_factory=list)  # BRD IDs the story mentions
     unknown_ids: list[str] = Field(default_factory=list)  # BRD-shaped IDs not in the BRD
+    criteria_links: list[list[str]] = Field(default_factory=list)  # BRD IDs per criterion
+    link_source: list[str] = Field(default_factory=list)  # "story text", "config/story_links.yaml"
 
 
 def parse_request(text: str) -> int | None:
@@ -113,11 +115,12 @@ def to_story(item: dict[str, Any], known_ids: set[str] | None = None) -> Story:
     s.tags = [t.strip() for t in str(f.get("System.Tags") or "").split(";") if t.strip()]
     s.url = ((item.get("_links") or {}).get("html") or {}).get("href")
     mentioned = brd_ids(" ".join([s.title, s.description, *s.acceptance_criteria, *s.tags]))
-    if known_ids is None:
-        s.requirements = mentioned
-    else:
-        s.requirements = [r for r in mentioned if r in known_ids]
-        s.unknown_ids = [r for r in mentioned if r not in known_ids]
+    known = known_ids if known_ids is not None else set(mentioned)
+    s.requirements = [r for r in mentioned if r in known]
+    s.unknown_ids = [r for r in mentioned if r not in known]
+    s.criteria_links = [[r for r in brd_ids(c) if r in known] for c in s.acceptance_criteria]
+    if s.requirements:
+        s.link_source = ["story text"]
     return s
 
 

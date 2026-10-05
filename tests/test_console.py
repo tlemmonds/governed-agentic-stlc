@@ -84,6 +84,7 @@ def _console(tmp_path: Path, **kw) -> Console:
         tmp_path / "runs",
         registry_path=tmp_path / "reg.json",
         replay_decisions=tmp_path / "decisions.yaml",
+        story_links={},
         stories=kw.pop("stories", FakeStories()),
         **kw,
     )
@@ -321,3 +322,61 @@ def test_console_page_script_parses(tmp_path):
     script.write_text(html.split("<script>")[1].split("</script>")[0], encoding="utf-8")
     result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_story_card_lists_existing_test_cases_per_criterion(tmp_path):
+    """No test case is created: the story's criteria are matched to existing scenarios."""
+    from stlc.stories.ado import Story
+
+    class Stories:
+        def get(self, wid, known_ids=None):
+            return Story(
+                id=169,
+                title="Cash advance",
+                acceptance_criteria=[
+                    "Minimum: below $10 rejected (AC-03)",
+                    "Applies once (FR-S4)",
+                    "Unlinked",
+                ],
+                criteria_links=[["AC-03"], ["FR-S4"], []],
+                requirements=["AC-03", "FR-S4"],
+            )
+
+    con = _console(tmp_path, stories=Stories())
+    assert con.ask_story(169)["test_cases"]["available"] is False  # no completed run yet
+    c = Client(con)
+    try:
+        rid = c.post("/api/runs", {"bugs": "none", "mode": "replay"})[1]["run_id"]
+        s = c.wait(rid, _at("review"))
+        c.post(
+            f"/api/runs/{rid}/answer",
+            {
+                "payload_hash": s["checkpoint"]["payload_hash"],
+                "answer": {"decision": "approve", "actor": HUMAN},
+            },
+        )
+        s = c.wait(rid, _at("signoff"))
+        c.post(
+            f"/api/runs/{rid}/answer",
+            {
+                "payload_hash": s["checkpoint"]["payload_hash"],
+                "answer": {"decision": "sign", "actor": HUMAN},
+            },
+        )
+        c.wait(rid, lambda s: s["status"] == "complete")
+    finally:
+        c.close()
+    before = sorted((tmp_path / "reg.json").read_text("utf-8"))
+    tc = con.ask_story(169)["test_cases"]
+    assert tc["run_id"] == rid and tc["aut_bug_preset"] == "none"
+    first, second, third = tc["criteria"]
+    assert {t["id"] for t in first["test_cases"]} >= {"SC-009", "SC-010", "SC-012"}
+    assert all("AC-03" in t["covers"] for t in first["test_cases"])
+    assert [t["id"] for t in second["test_cases"]] == ["SC-007"]
+    assert second["test_cases"][0]["expected"] == {
+        "new_balance": "10050.00",
+        "confirm_control": "absent",
+    }
+    assert {t["result"] for t in first["test_cases"]} == {"PASS"}
+    assert third["requirements"] == [] and third["test_cases"] == []
+    assert sorted((tmp_path / "reg.json").read_text("utf-8")) == before  # nothing created

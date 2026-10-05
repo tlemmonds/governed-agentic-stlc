@@ -44,12 +44,30 @@ from stlc.stories.ado import (
     StoryNotFound,
     parse_request,
 )
+from stlc.stories.links import apply_links, load_links
 
 STATIC = Path(__file__).parent / "static"
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
 PRESETS = ("none", "demo-red", "flaky")
 SPEC_VERSIONS = ("current", "pre_correction")
 RUN_ID = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+# expected-value fields worth showing for a test case, in display order
+_SHOWN_EXPECTED = (
+    "decision",
+    "status",
+    "amount",
+    "apr",
+    "fee",
+    "draw",
+    "new_balance",
+    "first_payment",
+    "rejection",
+    "confirm_control",
+    "interest",
+    "principal",
+    "first_interest",
+    "decision_after_plaid",
+)
 
 
 class ConsoleError(Exception):
@@ -89,6 +107,7 @@ class Console:
         stories: Any = None,  # an AdoStories-like source; from .env on first use
         llm_client: Any = None,  # Anthropic client for the intake agent (tests: a fake)
         agent_enabled: bool | None = None,  # default: on when a key is configured
+        story_links: dict[int, dict] | None = None,  # default: config/story_links.yaml
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -102,6 +121,7 @@ class Console:
         self._story_cache: dict[int, Story] = {}
         self._known_ids: set[str] | None = None
         self.llm_client = llm_client
+        self.story_links = story_links
         self.agent_enabled = (
             agent_enabled
             if agent_enabled is not None
@@ -243,7 +263,12 @@ class Console:
         if work_item_id not in self._story_cache:
             if self._stories is None:
                 self._stories = AdoStories.from_env()
-            self._story_cache[work_item_id] = self._stories.get(work_item_id, self._brd_ids())
+            story = self._stories.get(work_item_id, self._brd_ids())
+            self._story_cache[work_item_id] = apply_links(
+                story,
+                self._brd_ids(),
+                load_links() if self.story_links is None else self.story_links,
+            )
         return self._story_cache[work_item_id]
 
     def requirement_rows(self, ids: list[str], bundle: dict[str, Any] | None) -> list[dict]:
@@ -279,23 +304,7 @@ class Console:
                 "message": "I can pull a user story from Azure DevOps and test it. Try "
                 "'I would like to test user story 169', 'story #169' or just '169'.",
             }
-        try:
-            story = self.story(wid)
-        except StoryNotConfigured as exc:
-            raise ConsoleError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
-        except StoryNotFound as exc:
-            raise ConsoleError(HTTPStatus.NOT_FOUND, str(exc)) from exc
-        except StoryError as exc:
-            raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
-        latest = self._latest_bundle()
-        return {
-            "kind": "story",
-            "story": story.model_dump(),
-            "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
-            "latest_run": latest[0] if latest else None,
-            # demo runs inject AUT defects on purpose: statuses from such a run say so
-            "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
-        }
+        return {"kind": "story", **self.ask_story(wid)}
 
     # --- read-only views the intake agent's tools use ----------------------------------
 
@@ -317,9 +326,63 @@ class Console:
         return {
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
+            "test_cases": self.test_cases(story, latest),
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
             "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
+        }
+
+    def test_cases(self, story: Story, latest: tuple[str, dict] | None) -> dict[str, Any]:
+        """The repo's existing scenarios for each acceptance criterion, via the BRD IDs the
+        criterion links to. Read-only: nothing is created. Definitions and latest results come
+        from the newest completed run (its bug preset is reported with them)."""
+        if not latest:
+            return {"available": False, "criteria": [], "other": None}
+        run_id, bundle = latest
+        scenarios = bundle.get("scenarios") or []
+        result = {r["scenario_id"]: r["status"] for r in bundle.get("reconciliation") or []}
+
+        def cases(ids: list[str]) -> list[dict[str, Any]]:
+            want = set(ids)
+            return [
+                {
+                    "id": sc["id"],
+                    "title": sc["title"],
+                    "kind": sc["kind"],
+                    "tiers": sc["tiers"],
+                    "covers": [r for r in sc["covers"] if r in want],
+                    "expected": {
+                        k: sc["expected"][k]
+                        for k in _SHOWN_EXPECTED
+                        if sc["expected"].get(k) not in (None, "")
+                    },
+                    "result": result.get(sc["id"]),
+                }
+                for sc in scenarios
+                if want & set(sc["covers"])
+            ]
+
+        groups = []
+        in_criteria: set[str] = set()
+        for i, text in enumerate(story.acceptance_criteria):
+            ids = story.criteria_links[i] if i < len(story.criteria_links) else []
+            in_criteria |= set(ids)
+            groups.append(
+                {"index": i + 1, "text": text, "requirements": ids, "test_cases": cases(ids)}
+            )
+        rest = [r for r in story.requirements if r not in in_criteria]
+        distinct = {tc["id"] for g in groups for tc in g["test_cases"]}
+        other = {"requirements": rest, "test_cases": cases(rest)} if rest else None
+        if other:
+            distinct |= {tc["id"] for tc in other["test_cases"]}
+        return {
+            "available": True,
+            "run_id": run_id,
+            "aut_bug_preset": self._preset(run_id),
+            "link_source": story.link_source,
+            "criteria": groups,
+            "other": other,
+            "total": len(distinct),
         }
 
     def search_requirements(self, query: str, limit: int = 15) -> list[dict[str, Any]]:

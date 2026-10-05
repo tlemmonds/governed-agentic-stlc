@@ -1,0 +1,15 @@
+# Story -> BRD requirement links, for Azure DevOps stories that do not name BRD IDs themselves.
+# Owner-maintained, like rules.yaml. Links only: test cases are never defined here; the console
+# shows the repo's existing scenarios that cover the linked requirements.
+#
+# Key: the work item number. `criteria`: 1-based acceptance-criterion number (the order Azure
+# DevOps returns them) -> the BRD IDs that criterion implements. When a story's own text names
+# BRD IDs, those are used too; this file adds to them.
+stories:
+  169:
+    source: "Proposed 2026-10-05 from the story's acceptance criteria; owner to confirm."
+    criteria:
+      1: [AC-03, FR-S6]                            # Minimum: below $10 rejected
+      2: [AC-03, FR-S6, NEG-26, NEG-27, NEG-28]    # Ceiling (open conflict: advance vs draw)
+      3: [AC-02, FR-S5, FR-S7]                     # Valid draw: amount + 10% fee; reconcile
+      4: [FR-S4]                                   # Idempotent: confirm applies once

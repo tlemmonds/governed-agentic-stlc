@@ -77,6 +77,7 @@ def _console(tmp_path: Path, client=None, **kw) -> Console:
         tmp_path / "runs",
         registry_path=tmp_path / "reg.json",
         replay_decisions=tmp_path / "decisions.yaml",
+        story_links={},
         stories=FakeStories(),
         llm_client=client,
         agent_enabled=client is not None,

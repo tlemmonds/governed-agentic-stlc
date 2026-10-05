@@ -79,8 +79,10 @@ TOOLS: list[dict[str, Any]] = [
     _tool(
         "get_user_story",
         "Fetch one Azure DevOps work item (user story, bug, feature) by number: title, state, "
-        "description, acceptance criteria, tags, the BRD requirement IDs it names, and each "
-        "requirement's status from the latest completed run.",
+        "description, acceptance criteria, tags, the BRD requirement IDs each criterion links to "
+        "(from the story or config/story_links.yaml), each requirement's status, and the repo's "
+        "existing test cases (scenarios) per criterion with their latest result and that run's "
+        "bug preset. The console shows all of this to the user as a card.",
         {"work_item_id": {"type": "integer", "description": "Work item number, e.g. 169."}},
         ["work_item_id"],
     ),

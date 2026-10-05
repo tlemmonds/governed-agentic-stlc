@@ -120,3 +120,37 @@ def test_not_configured_is_a_clear_error(monkeypatch):
         monkeypatch.delenv(k, raising=False)
     with pytest.raises(StoryNotConfigured, match="ADO_PAT"):
         AdoStories.from_env()
+
+
+def test_story_links_file_adds_per_criterion_links(tmp_path):
+    from stlc.stories.ado import Story
+    from stlc.stories.links import LINKS_FILE, apply_links, load_links
+
+    f = tmp_path / "story_links.yaml"
+    f.write_text(
+        "stories:\n  169:\n    criteria:\n      1: [AC-03, FR-S6]\n      2: [FR-S4, XX-9]\n",
+        encoding="utf-8",
+    )
+    story = Story(
+        id=169,
+        acceptance_criteria=["min (AC-03)", "once"],
+        criteria_links=[["AC-03"], []],
+        requirements=["AC-03"],
+        link_source=["story text"],
+    )
+    out = apply_links(story, {"AC-03", "FR-S6", "FR-S4"}, load_links(f))
+    assert out.criteria_links == [["AC-03", "FR-S6"], ["FR-S4"]]
+    assert out.requirements == ["AC-03", "FR-S6", "FR-S4"]
+    assert out.unknown_ids == ["XX-9"] and out.link_source == ["story text", LINKS_FILE]
+    other = Story(id=7, acceptance_criteria=["x"])
+    assert apply_links(other, set(), load_links(f)).link_source == []
+
+
+def test_repo_links_file_only_names_known_brd_ids():
+    from stlc.brd import ingest
+    from stlc.stories.links import load_links
+
+    known = set(ingest("current").ids())
+    for entry in load_links().values():
+        for ids in entry["criteria"].values():
+            assert set(ids) <= known

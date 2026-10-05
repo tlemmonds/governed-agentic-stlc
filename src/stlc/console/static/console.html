@@ -21,6 +21,9 @@ font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
 padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
 header h1{font-size:19px;margin:0}header a{color:var(--fg);text-decoration:none}
+.nav{display:flex;gap:4px;margin-right:auto;margin-left:12px}
+.nav a{padding:6px 12px;border-radius:6px;color:var(--muted)}
+.nav a.active{color:var(--fg);background:var(--chip);font-weight:600}
 main{max-width:1240px;margin:0 auto;padding:16px}
 a{color:var(--accent)}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;
@@ -78,6 +81,9 @@ border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
 .agent-text{white-space:pre-wrap}
 .tools{font-size:13px;margin:8px 0 0}
 .proposal{border:2px solid var(--accent)}
+.crit{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:14px 0}
+.crit p{margin:4px 0}
+table.tc td.mono{font-size:12px}
 .story h3{font-size:16px;margin:16px 0 6px}
 .card.inset{background:var(--bg);margin-top:16px}
 .focus{border:2px solid var(--accent)}
@@ -88,6 +94,7 @@ border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
 <body>
 <header>
   <h1><a href="#/">STLC Console</a> <span class="muted" style="font-weight:400">· governed runs, EverDemo Lending</span></h1>
+  <nav class="nav"><a href="#/" id="nav-test">Test</a><a href="#/runs" id="nav-runs">Runs</a></nav>
   <div><label for="approver">Your name (recorded as the accountable approver)</label>
     <input id="approver" placeholder="e.g. Todd Lemmonds" autocomplete="name"></div>
 </header>
@@ -175,6 +182,42 @@ function requirementTable(rows) {
       el("td", {}, (r.evidence || []).map(e => chip(e, "plain"))))))));
 }
 
+function expectedText(exp) {
+  return Object.entries(exp || {}).map(([k, v]) => `${k.replaceAll("_", " ")} ${v}`).join(" · ");
+}
+
+function testCaseTable(cases) {
+  return el("div", {class: "scroll"}, el("table", {class: "tc"},
+    el("thead", {}, el("tr", {}, ["test case", "what it checks", "expected (oracle)", "tier", "latest result"].map(h => el("th", {}, h)))),
+    el("tbody", {}, cases.map(c => el("tr", {},
+      el("td", {}, el("b", {}, c.id)),
+      el("td", {}, c.title, el("div", {class: "muted"}, "covers " + c.covers.join(", "))),
+      el("td", {class: "mono"}, expectedText(c.expected)),
+      el("td", {}, c.tiers.join(" + ").toUpperCase()),
+      el("td", {}, c.result ? chip(c.result, c.result === "PASS" ? "PASS" : (c.result === "MISMATCH" ? "PRODUCT_DEFECT" : "FLAKY")) : "-"))))));
+}
+
+function testCasesSection(tc, s) {
+  if (!tc || !tc.available) return el("p", {class: "muted"}, "No completed run yet, so there is no test-case list to show.");
+  const out = [el("h3", {}, `Test cases in this repo (${tc.total})`)];
+  if (!tc.total) {
+    out.push(el("p", {class: "err"}, "None found: this story is not linked to any BRD requirement yet. Name the BRD IDs in the story, or add it to config/story_links.yaml."));
+    return out;
+  }
+  out.push(el("p", {class: "muted"},
+    `Existing scenarios, matched through the BRD requirements each criterion links to (links from ${(tc.link_source || []).join(" + ") || "the story"}). ` +
+    `Latest results from ${tc.run_id}` + (tc.aut_bug_preset && tc.aut_bug_preset !== "none" ? `, a '${tc.aut_bug_preset}' demo run with defects deliberately injected.` : ".")));
+  for (const g of tc.criteria) {
+    out.push(el("div", {class: "crit"},
+      el("p", {}, el("b", {}, `AC${g.index}`), " ", g.text),
+      g.requirements.length ? el("p", {}, g.requirements.map(r => chip(r, "plain"))) : el("p", {class: "err"}, "Not linked to a BRD requirement."),
+      g.test_cases.length ? testCaseTable(g.test_cases) : (g.requirements.length ? el("p", {class: "muted"}, "No scenario in the repo covers these requirements.") : "")));
+  }
+  if (tc.other) out.push(el("div", {class: "crit"}, el("p", {}, el("b", {}, "Also linked to the story"), " ", tc.other.requirements.join(", ")),
+    tc.other.test_cases.length ? testCaseTable(tc.other.test_cases) : ""));
+  return out;
+}
+
 function storyCard(res, cfg, withStart = true) {
   const s = res.story;
   const opts = runOptions(cfg);
@@ -185,11 +228,12 @@ function storyCard(res, cfg, withStart = true) {
       s.url ? [" · ", el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, "Open in Azure DevOps")] : ""),
     el("h2", {class: "story-title"}, s.title || "(untitled)"),
     s.description ? el("div", {class: "story-text"}, s.description) : "",
-    s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
-      el("ul", {}, s.acceptance_criteria.map(a => el("li", {}, a)))] : "",
+    res.test_cases && res.test_cases.available ? testCasesSection(res.test_cases, s)
+      : (s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
+        el("ul", {}, s.acceptance_criteria.map(a => el("li", {}, a)))] : ""),
     s.tags.length ? el("p", {}, s.tags.map(t => chip(t, "plain"))) : "",
     el("h3", {}, "Linked BRD requirements"),
-    reqs.length ? [requirementTable(reqs),
+    reqs.length ? [el("details", {}, el("summary", {}, `${reqs.length} requirement(s) and their status`), requirementTable(reqs)),
       el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]
       : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
     s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : "",
@@ -252,9 +296,6 @@ async function home() {
   send.addEventListener("click", ask);
   box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
 
-  const opts = runOptions(cfg);
-  const [startBtn, startMsg] = startButton("Start run", opts);
-  const tbody = el("tbody");
   app.replaceChildren(
     el("section", {class: "hero"},
       el("h1", {class: "prompt"}, "What would you like to test today?"),
@@ -262,17 +303,26 @@ async function home() {
       el("p", {class: "muted hint"}, cfg.agent
         ? "Intake agent (Claude): it reads Azure DevOps stories, BRD requirements and past runs, and can propose a run. You start runs and sign verdicts."
         : "Pattern mode: name a story or work item, e.g. \"I would like to test user story 169\". Add ANTHROPIC_API_KEY to .env to turn on the chat agent."),
-      thread),
-    el("details", {class: "card"}, el("summary", {}, "Start a full run without a story"),
-      opts.node, startBtn, startMsg),
-    el("section", {class: "card"}, el("h2", {}, "Recent runs"),
+      thread));
+  box.focus();
+}
+
+// --- runs page --------------------------------------------------------------------------------
+async function runsPage() {
+  const cfg = await getJSON("/api/config");
+  const opts = runOptions(cfg);
+  const [startBtn, startMsg] = startButton("Start run", opts);
+  const tbody = el("tbody");
+  app.replaceChildren(
+    el("section", {class: "card"}, el("h2", {}, "Runs"),
       el("div", {class: "scroll"}, el("table", {},
         el("thead", {}, el("tr", {}, ["run", "story", "mode", "spec", "status", "verdict", "final / signed by"].map(h => el("th", {}, h)))),
-        tbody))));
-  box.focus();
+        tbody))),
+    el("details", {class: "card"}, el("summary", {}, "Start a full run without a story"),
+      opts.node, startBtn, startMsg));
   async function refresh() {
     const runs = await getJSON("/api/runs");
-    tbody.replaceChildren(...runs.slice(0, 25).map(r => el("tr", {},
+    tbody.replaceChildren(...runs.map(r => el("tr", {},
       el("td", {}, el("a", {href: "#/run/" + r.run_id, class: "mono"}, r.run_id)),
       el("td", {}, r.metadata && r.metadata.story ? `${r.metadata.story.id} · ${r.metadata.story.title}` : el("span", {class: "muted"}, "-")),
       el("td", {}, r.mode || ""), el("td", {}, r.spec_version || ""),
@@ -403,7 +453,7 @@ async function runView(runId) {
   let focusFor = null;
   const evBody = el("tbody");
   let lastSeq = -1, cpHash = null, reportShown = false;
-  app.replaceChildren(el("p", {}, el("a", {href: "#/"}, "← all runs")), head, focusSlot, cpSlot, reportSlot,
+  app.replaceChildren(el("p", {}, el("a", {href: "#/runs"}, "← all runs")), head, focusSlot, cpSlot, reportSlot,
     el("div", {class: "grid"},
       el("section", {class: "card"}, el("h2", {}, "Event stream (audit log)"),
         el("div", {class: "scroll"}, el("table", {class: "events"},
@@ -467,7 +517,10 @@ async function runView(runId) {
 async function route() {
   clearInterval(timer);
   const m = location.hash.match(/^#\/run\/([A-Za-z0-9_.-]+)$/);
-  try { await (m ? runView(m[1]) : home()); }
+  const onRuns = !!m || location.hash === "#/runs";
+  document.getElementById("nav-test").classList.toggle("active", !onRuns);
+  document.getElementById("nav-runs").classList.toggle("active", onRuns);
+  try { await (m ? runView(m[1]) : (location.hash === "#/runs" ? runsPage() : home())); }
   catch (e) { app.replaceChildren(el("p", {class: "err"}, e.message)); }
 }
 window.addEventListener("hashchange", route);
