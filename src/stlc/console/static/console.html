@@ -92,7 +92,7 @@ border-radius:28px;padding:10px 10px 10px 22px;box-shadow:0 2px 12px rgba(0,0,0,
 .composer-input{flex:1;border:0;background:transparent;resize:none;min-height:24px;max-height:40vh;font-size:17px;outline:none;padding:10px 0;align-self:center}
 .composer .send{margin:0}.hint{margin:8px 4px 20px;font-size:14px}
 .thread{display:flex;flex-direction:column;gap:18px}
-.turn{display:flex;flex-direction:column;gap:8px}
+.turn{display:flex;flex-direction:column;gap:8px;scroll-margin-top:16px}
 .bubble{border-radius:12px;padding:10px 14px;max-width:100%}
 .bubble.user{align-self:flex-end;background:var(--blue-bg);max-width:80%}
 .bubble.agent{background:var(--panel);border:1px solid var(--line)}
@@ -604,9 +604,14 @@ async function home(chatId) {
     box.value = ""; box.style.height = "auto"; send.disabled = true;
     const reply = el("div", {class: "bubble agent"}, el("span", {class: "muted"}, cfg.agent ? "Thinking…" : "Looking it up…"));
     const turn = el("div", {class: "turn"}, el("div", {class: "bubble user"}, text), reply);
+    // the newest prompt goes to the top of the page and its answer fills in below it: the turn
+    // reserves a screen of height, so there is room to scroll it up even before the answer lands
+    for (const t of thread.querySelectorAll(".turn")) t.style.minHeight = "";
     thread.append(turn);
     hero.classList.add("chatting");  // the composer docks at the bottom after the first message
-    turn.scrollIntoView({block: "start", behavior: "smooth"});
+    const dock = hero.querySelector(".dock");
+    turn.style.minHeight = Math.max(0, window.innerHeight - dock.offsetHeight - 56) + "px";
+    requestAnimationFrame(() => turn.scrollIntoView({block: "start", behavior: "smooth"}));
     try {
       const res = await postJSON("/api/chat", {session_id: sessionId, text, actor: who});
       if (!sessionId && res.session_id) {  // a new conversation: give it its own address
