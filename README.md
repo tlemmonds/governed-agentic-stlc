@@ -156,6 +156,26 @@ This prints:
 - the boundary cases that must be re-materialized;
 - the incremental re-run set per tier. Every other scenario keeps its evidence.
 
+### 5. The web console
+
+```bash
+stlc console                 # http://127.0.0.1:8765/  (add --allow-live for live runs)
+```
+
+The console lets you:
+
+- start a run and follow its event stream (the hash-chained audit log) as it happens;
+- answer HITL-1, HITL-2a (approve, edit as JSON, or reject) and HITL-2b (sign or override,
+  attest NFR-04) in the browser, under your name;
+- open the report when the run completes.
+
+A run waits at a checkpoint for up to 90 minutes, then parks. Answering a parked run resumes it,
+even after the console restarts. An answer applies only to the checkpoint it was written for
+(matched by hash). A live run executes only under the demo controller, including when it resumes.
+
+The console has no login, and the approver's name is self-declared. It binds to localhost, and
+in a real deployment an SSO identity would replace the name field.
+
 ### Verify the audit trail
 
 ```bash
@@ -169,6 +189,7 @@ stlc audit verify <run-id>
 | `stlc demo run [--bugs P] [--mode replay\|live] [--spec-version V] [--auto-approve]` | One governed run (default: replay, `none`) |
 | `stlc demo suite [--approver NAME]` | Replay all four demo scenarios, then the impact demo |
 | `stlc demo record --bugs P` | Run live under a preset and save the evidence as replay fixtures |
+| `stlc console [--port N] [--allow-live]` | Web console: runs, event stream, checkpoints, reports |
 | `stlc impact --change K=V [--run ID] [--verbose] [--json PATH]` | Rule-change impact and re-run set |
 | `stlc run …` / `stlc resume <run-id>` | Low-level run; resume a run parked at a human checkpoint |
 | `stlc audit verify <run-id\|path>` | Check the audit log's hash chain |
@@ -205,8 +226,9 @@ config/      rules.yaml (oracle constants) · gating.yaml · scope.yaml · crite
 fixtures/    brd/ snapshots · replay/<preset>/ recorded evidence · decisions/ owner decisions · llm/ fixtures
 scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
-             brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · demo/ (the only code that touches AUT bug flags)
-docs/        DECISIONS.md (owner decisions D1–D14) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+             brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
+             demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
+docs/        DECISIONS.md (owner decisions D1–D16) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 
@@ -227,5 +249,5 @@ outside `demo/` imports the bug-control client.
   declared out of scope).
 - **The deferred requirement backlog (D14):** origination, sign-in and admin flows, input
   validation, and the NFRs.
-- **Web console (Phase 7):** the HITL checkpoints and the report served from `bundle.json` and the
-  event stream.
+- **Console identity:** SSO-backed approvers and role-based sign-off in place of the
+  self-declared name, plus a hosted deployment of the console.

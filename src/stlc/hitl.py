@@ -13,8 +13,11 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import queue
+import re
 import subprocess
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -227,6 +230,76 @@ class AutoApproveGate:
         )
 
 
+ANSWER_MODELS: dict[str, type[BaseModel]] = {}  # filled below the answer models
+_HUMAN_ACTOR = re.compile(r"^human:\S.{0,79}$")
+
+
+def validate_answer(kind: str, answer: dict[str, Any]) -> dict[str, Any]:
+    """Schema-check an answer from outside the graph (the web console) before it is
+    delivered. Only a named human may answer; the graph re-validates on resume."""
+    model = ANSWER_MODELS.get(kind)
+    if model is None:
+        raise ValueError(f"checkpoint {kind!r} cannot be answered here")
+    ans = model.model_validate(answer)
+    actor = str(getattr(ans, "actor", ""))
+    if not _HUMAN_ACTOR.match(actor) or AUTO_ACTOR in actor:
+        raise ValueError("the actor must be a named human: 'human:<your name>'")
+    return ans.model_dump()
+
+
+class WebHumanGate:
+    """Checkpoints answered from the web console (D10).
+
+    ``respond`` publishes the pending checkpoint to ``<run_dir>/pending.json`` and waits for
+    an answer whose payload hash matches it. A stale answer (for an earlier checkpoint) is
+    dropped. With no answer within ``timeout_s`` the run parks (``parked.json``) and can be
+    resumed later with a ``seed``: the answer to the parked checkpoint, matched by hash.
+    """
+
+    def __init__(
+        self,
+        run_dir: Path,
+        timeout_s: float = 5400,
+        seed: tuple[str, dict[str, Any]] | None = None,
+    ):
+        self.run_dir, self.timeout_s, self.seed = Path(run_dir), timeout_s, seed
+        self._answers: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
+
+    @property
+    def pending_path(self) -> Path:
+        return self.run_dir / "pending.json"
+
+    def submit(self, payload_hash: str, answer: dict[str, Any]) -> None:
+        self._answers.put((payload_hash, answer))
+
+    def respond(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from stlc.audit import sha256_json
+
+        phash = sha256_json(payload)
+        if self.seed and self.seed[0] == phash:
+            answer, self.seed = self.seed[1], None
+            return answer
+        pending = {
+            "kind": payload.get("kind"),
+            "payload_hash": phash,
+            "payload": payload,
+            "since": now(),
+        }
+        self.pending_path.write_text(json.dumps(pending, default=str), encoding="utf-8")
+        deadline = time.monotonic() + self.timeout_s
+        try:
+            while (left := deadline - time.monotonic()) > 0:
+                try:
+                    got_hash, answer = self._answers.get(timeout=left)
+                except queue.Empty:
+                    break
+                if got_hash == phash:
+                    return answer
+        finally:
+            self.pending_path.unlink(missing_ok=True)
+        raise ParkRun(f"no answer from the web console within {self.timeout_s:.0f}s")
+
+
 class ParkingGate:
     """Non-interactive and not auto-approved: every checkpoint parks the run."""
 
@@ -320,3 +393,6 @@ class CLIHumanGate:
             Prompt.ask("Press enter to stop the run (fail closed)", default="")
             raise ParkRun("generation checks failed; human acknowledged fail-closed")
         raise ValueError(f"unknown checkpoint kind {kind!r}")
+
+
+ANSWER_MODELS.update(question=QuestionAnswer, review=ReviewAnswer, signoff=SignoffAnswer)

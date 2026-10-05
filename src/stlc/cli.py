@@ -186,7 +186,7 @@ def demo_run(
     Without --auto-approve the human checkpoints are asked in this terminal and the verdict
     is signed by a named human (STLC_APPROVER or a prompt)."""
     from stlc.hitl import DECISIONS_PATH
-    from stlc.runner import RunConfig, new_run_id, start
+    from stlc.runner import RunConfig, new_run_id
 
     _load_dotenv()
     cfg = RunConfig(
@@ -201,22 +201,14 @@ def demo_run(
         ui=ui,
         metadata={"aut_bug_preset": bugs, "mode": mode},
     )
-    gate = _gate(auto_approve, True)
-    if mode == "replay":
-        outcome = start(cfg, gate)
-    else:
-        from stlc.aut.client import aut_base_url
-        from stlc.demo.controller import controlled_run
+    from stlc.demo.launch import launch
 
-        base = aut_base_url()
-        cfg.aut_base_url = base
-        outcome = controlled_run(
-            base,
-            bugs,
-            lambda: start(cfg, gate),
-            force=force,
-            log=lambda m: console.print(f"[dim]controller:[/] {escape(m)}"),
-        )
+    outcome = launch(
+        cfg,
+        _gate(auto_approve, True),
+        force=force,
+        log=lambda m: console.print(f"[dim]controller:[/] {escape(m)}"),
+    )
     _print_outcome(outcome)
 
 
@@ -321,10 +313,12 @@ def resume_cmd(
     run_id: str,
     auto_approve: bool = typer.Option(False, "--auto-approve"),
 ) -> None:
-    """Resume a parked run from its persisted checkpoint."""
-    from stlc.runner import resume
+    """Resume a parked run from its persisted checkpoint (a live run re-applies its preset
+    under the demo controller first)."""
+    from stlc.demo.launch import relaunch
 
-    _print_outcome(resume(run_id, _gate(auto_approve, True)))
+    log = lambda m: console.print(f"[dim]controller:[/] {escape(m)}")  # noqa: E731
+    _print_outcome(relaunch(run_id, _gate(auto_approve, True), log=log))
 
 
 def _latest_bundle() -> Path:
@@ -405,6 +399,36 @@ def impact_cmd(
     if out:
         out.write_text(rep.model_dump_json(indent=2) + "\n", encoding="utf-8")
         console.print(f"wrote {out}")
+
+
+@app.command("console")
+def console_cmd(
+    host: str = typer.Option("127.0.0.1", help="Bind address (keep it local: no login)."),
+    port: int = typer.Option(8765),
+    allow_live: bool = typer.Option(
+        False, "--allow-live", help="Allow starting live runs (Kane + HyperExecute, AUT flags)."
+    ),
+    wait_minutes: int = typer.Option(
+        90, help="How long a run waits at a checkpoint before it parks (resumable)."
+    ),
+) -> None:
+    """Web console: start runs, follow the event stream, answer checkpoints, read reports."""
+    from stlc.console.server import Console, serve
+
+    _load_dotenv()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        console.print(
+            "[bold red]WARNING[/] the console has no login and the approver name is "
+            "self-declared; binding beyond localhost exposes the human checkpoints."
+        )
+    httpd = serve(Console(allow_live=allow_live, wait_timeout_s=wait_minutes * 60), host, port)
+    console.print(f"STLC console on http://{host}:{httpd.server_port}/ (Ctrl+C to stop)")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        console.print("stopped; runs waiting at a checkpoint park and can be resumed")
+    finally:
+        httpd.server_close()
 
 
 @audit_app.command("verify")

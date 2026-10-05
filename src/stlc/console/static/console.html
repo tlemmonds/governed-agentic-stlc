@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>STLC Console</title>
+<style>
+:root{--bg:#f6f7f8;--panel:#fff;--fg:#17191c;--muted:#5b6169;--line:#d9dcdf;--accent:#1d4f91;
+--green:#1f7a3d;--green-bg:#e3f4e8;--yellow:#8a5a00;--yellow-bg:#fff2cc;--red:#b3261e;
+--red-bg:#fde7e5;--chip:#eef0f2;--blue-bg:#e5eefb}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121416;--panel:#1b1e21;
+--fg:#eceef0;--muted:#a3a9b0;--line:#30353a;--accent:#9cc2ff;--green:#7fd69a;--green-bg:#173823;
+--yellow:#f2c55c;--yellow-bg:#3a2f12;--red:#ff9a90;--red-bg:#43201d;--chip:#2a2e33;
+--blue-bg:#1a2c47}}
+:root[data-theme=dark]{--bg:#121416;--panel:#1b1e21;--fg:#eceef0;--muted:#a3a9b0;--line:#30353a;
+--accent:#9cc2ff;--green:#7fd69a;--green-bg:#173823;--yellow:#f2c55c;--yellow-bg:#3a2f12;
+--red:#ff9a90;--red-bg:#43201d;--chip:#2a2e33;--blue-bg:#1a2c47}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
+padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:19px;margin:0}header a{color:var(--fg);text-decoration:none}
+main{max-width:1240px;margin:0 auto;padding:16px}
+a{color:var(--accent)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;
+margin:0 0 16px}
+.card h2{font-size:18px;margin:0 0 10px}
+label{display:block;font-size:14px;color:var(--muted);margin:8px 0 2px}
+input,select,textarea,button{font:inherit;color:inherit}
+input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;
+padding:6px 8px;max-width:100%}
+textarea{width:100%;min-height:70px}
+textarea.json{min-height:260px;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+button{background:var(--accent);color:var(--panel);border:0;border-radius:6px;padding:8px 16px;
+font-weight:600;cursor:pointer;margin-top:10px}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:16px;align-items:end}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.chip{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;
+background:var(--chip);white-space:nowrap}
+.GREEN,.complete,.pass{color:var(--green);background:var(--green-bg)}
+.YELLOW,.waiting_for_human,.parked,.soft{color:var(--yellow);background:var(--yellow-bg)}
+.RED,.failed_closed,.error,.rejected,.hard{color:var(--red);background:var(--red-bg)}
+.running{color:var(--accent);background:var(--blue-bg)}
+.banner{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;border:2px solid currentColor;
+border-radius:10px;padding:12px 18px;margin-bottom:16px}
+.banner b.word{font-size:40px;line-height:1}
+.banner span{color:var(--fg)}
+.unsigned{display:inline-block;background:var(--red);color:var(--panel);font-weight:800;
+padding:2px 8px;border-radius:5px;letter-spacing:.04em}
+.muted{color:var(--muted)}.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.err{color:var(--red);font-weight:600}
+.checkpoint{border:2px solid var(--yellow)}
+ul{margin:6px 0;padding-left:20px}
+iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;background:#fff}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+@media (min-width:1000px){.grid{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+.events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
+.events tr.fail td{background:var(--red-bg)}
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="#/">STLC Console</a> <span class="muted" style="font-weight:400">· governed runs, EverDemo Lending</span></h1>
+  <div><label for="approver">Your name (recorded as the accountable approver)</label>
+    <input id="approver" placeholder="e.g. Todd Lemmonds" autocomplete="name"></div>
+</header>
+<main id="app"></main>
+<script>
+"use strict";
+const app = document.getElementById("app");
+const nameInput = document.getElementById("approver");
+try { nameInput.value = localStorage.getItem("stlc.approver") || ""; } catch (e) {}
+nameInput.addEventListener("input", () => {
+  try { localStorage.setItem("stlc.approver", nameInput.value.trim()); } catch (e) {}
+});
+const TERMINAL = new Set(["complete", "failed_closed", "rejected", "error"]);
+let timer = null;
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) {
+    if (k === null || k === undefined || k === false) continue;
+    n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return n;
+}
+const chip = (text, cls) => el("span", {class: "chip " + (cls || text || "")}, text || "-");
+async function getJSON(url) {
+  const r = await fetch(url, {cache: "no-store"});
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+async function postJSON(url, obj) {
+  const r = await fetch(url, {method: "POST", body: JSON.stringify(obj),
+    headers: {"Content-Type": "application/json", "X-STLC-Console": "1"}});
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+function actor() {
+  const n = nameInput.value.trim();
+  if (!n) { nameInput.focus(); throw new Error("Enter your name first: answers are recorded against a named human."); }
+  return "human:" + n;
+}
+
+// --- home -----------------------------------------------------------------------------------
+async function home() {
+  const cfg = await getJSON("/api/config");
+  const preset = el("select", {id: "bugs"}, cfg.presets.map(p => el("option", {value: p}, p)));
+  const spec = el("select", {id: "spec"}, cfg.spec_versions.map(s => el("option", {value: s}, s)));
+  const mode = el("select", {id: "mode"}, el("option", {value: "replay"}, "replay (recorded evidence)"),
+    el("option", {value: "live", disabled: !cfg.allow_live}, cfg.allow_live ? "live (Kane + HyperExecute)" : "live (start the console with --allow-live)"));
+  const msg = el("p", {class: "err"});
+  const start = el("button", {onclick: async () => {
+    start.disabled = true; msg.textContent = "";
+    try {
+      const r = await postJSON("/api/runs", {bugs: preset.value, spec_version: spec.value, mode: mode.value});
+      location.hash = "#/run/" + r.run_id;
+    } catch (e) { msg.textContent = e.message; start.disabled = false; }
+  }}, "Start run");
+  const tbody = el("tbody");
+  app.replaceChildren(
+    el("section", {class: "card"}, el("h2", {}, "Start a run"),
+      el("div", {class: "row"},
+        el("div", {}, el("label", {for: "bugs"}, "AUT bug preset"), preset),
+        el("div", {}, el("label", {for: "spec"}, "Spec version"), spec),
+        el("div", {}, el("label", {for: "mode"}, "Mode"), mode), start),
+      el("p", {class: "muted"}, "The run stops at each human checkpoint and waits for an answer here. Replay runs use the owner's recorded decisions; live runs ask HITL-1."),
+      msg),
+    el("section", {class: "card"}, el("h2", {}, "Runs"),
+      el("div", {class: "scroll"}, el("table", {},
+        el("thead", {}, el("tr", {}, ["run", "mode", "spec", "status", "verdict", "final / signed by"].map(h => el("th", {}, h)))),
+        tbody))));
+  async function refresh() {
+    const runs = await getJSON("/api/runs");
+    tbody.replaceChildren(...runs.map(r => el("tr", {},
+      el("td", {}, el("a", {href: "#/run/" + r.run_id, class: "mono"}, r.run_id)),
+      el("td", {}, r.mode || ""), el("td", {}, r.spec_version || ""),
+      el("td", {}, chip(r.status)),
+      el("td", {}, r.verdict ? chip(r.verdict) : "-"),
+      el("td", {}, r.final ? [chip(r.final), " ", (r.signed_by || "").replace(/^human:/, "")]
+        : (r.verdict ? el("span", {class: "muted"}, "not final" + (r.auto_approve ? " (auto-approved)" : "")) : "")))));
+    if (!runs.length) tbody.append(el("tr", {}, el("td", {colspan: 6, class: "muted"}, "No runs yet.")));
+  }
+  await refresh();
+  timer = setInterval(() => refresh().catch(() => {}), 3000);
+}
+
+// --- checkpoint forms -----------------------------------------------------------------------
+function radios(name, options, checked) {
+  return el("div", {}, options.map(([value, label]) => el("label", {style: "color:var(--fg)"},
+    el("input", {type: "radio", name, value, checked: value === checked}), " ", label)));
+}
+const picked = (form, name) => (form.querySelector(`input[name="${name}"]:checked`) || {}).value;
+
+function questionForm(p, form) {
+  const q = p.question;
+  form.append(el("p", {}, el("b", {}, q.requirement_ids.join(", ")), ": ", q.text),
+    el("p", {class: "muted"}, q.why));
+  if (q.options.length) form.append(radios("answer", q.options.map(o => [o.value, o.label]), null));
+  else form.append(el("label", {}, "Answer"), el("textarea", {name: "text"}));
+  return () => {
+    const v = q.options.length ? picked(form, "answer") : form.querySelector("textarea").value.trim();
+    if (!v) throw new Error("Choose an answer.");
+    const opt = q.options.find(o => o.value === v);
+    return {answer: v, statement: opt ? opt.label : v, actor: actor()};
+  };
+}
+
+function reviewForm(p, form) {
+  const counts = {};
+  for (const c of p.cases) counts[c.origin] = (counts[c.origin] || 0) + 1;
+  const cov = Object.entries(p.coverage || {}).map(([k, v]) =>
+    `${k}: ${v.before.covered}/${v.before.total} designed → ${v.after.covered}/${v.after.total} after gap-fill`);
+  const editBox = el("textarea", {class: "json", name: "edit"},
+    JSON.stringify({cases: p.cases, model_parameters: p.model_parameters}, null, 2));
+  const editWrap = el("div", {hidden: true}, el("label", {}, "Edited test set and parameter model (both versions and a diff are stored)"), editBox);
+  const choice = radios("decision", [["approve", "Approve"], ["edit", "Edit"], ["reject", "Reject"]], null);
+  choice.addEventListener("change", () => { editWrap.hidden = picked(form, "decision") !== "edit"; });
+  form.append(el("p", {}, p.summary),
+    el("ul", {}, Object.entries(counts).map(([k, n]) => el("li", {}, `${n} ${k} case(s)`)), cov.map(c => el("li", {}, c))),
+    el("details", {}, el("summary", {}, "Parameter model"),
+      el("pre", {class: "mono"}, JSON.stringify(p.model_parameters, null, 2))),
+    choice, editWrap, el("label", {}, "Reason (required to edit or reject)"), el("textarea", {name: "reason"}));
+  return () => {
+    const decision = picked(form, "decision");
+    const reason = form.querySelector('textarea[name="reason"]').value.trim();
+    if (!decision) throw new Error("Choose approve, edit or reject.");
+    if (decision !== "approve" && !reason) throw new Error("Give a reason.");
+    const out = {decision, reason, actor: actor()};
+    if (decision === "edit") {
+      let edited;
+      try { edited = JSON.parse(editBox.value); } catch (e) { throw new Error("The edited JSON does not parse: " + e.message); }
+      out.cases = edited.cases; out.model_parameters = edited.model_parameters;
+    }
+    return out;
+  };
+}
+
+function signoffForm(p, form) {
+  const g = p.gate || {};
+  form.append(el("p", {}, "Proposed verdict ", chip(p.verdict)),
+    el("table", {}, el("tbody", {}, (g.dimensions || []).map(d => el("tr", {},
+      el("td", {}, d.name.replaceAll("_", " ")), el("td", {}, chip(d.status)),
+      el("td", {}, d.reasons.join(" ") || el("span", {class: "muted"}, "clears")))))));
+  if ((p.spec_issues || []).length) form.append(el("p", {}, el("b", {}, "Spec issues for you to decide:")),
+    el("ul", {}, p.spec_issues.map(f => el("li", {}, f.reason))));
+  const attest = (p.attestation_required || []).map(rid => {
+    const box = el("input", {type: "checkbox", name: "att-" + rid});
+    const text = el("textarea", {name: "attext-" + rid, placeholder: "What you confirm, and how you know"});
+    form.append(el("label", {style: "color:var(--fg)"}, box, ` I attest ${rid} (no test can observe it)`), text);
+    return [rid, box, text];
+  });
+  const verdict = el("select", {name: "override"}, ["GREEN", "YELLOW", "RED"].map(v => el("option", {value: v}, v)));
+  const ovWrap = el("div", {hidden: true}, el("label", {}, "Override verdict"), verdict);
+  const choice = radios("decision", [["sign", "Sign the proposed verdict"], ["override", "Override it"]], null);
+  choice.addEventListener("change", () => { ovWrap.hidden = picked(form, "decision") !== "override"; });
+  form.append(choice, ovWrap, el("label", {}, "Reason (required to override)"), el("textarea", {name: "reason"}));
+  return () => {
+    const decision = picked(form, "decision");
+    const reason = form.querySelector('textarea[name="reason"]').value.trim();
+    if (!decision) throw new Error("Choose sign or override.");
+    if (decision === "override" && !reason) throw new Error("An override needs a recorded reason.");
+    const attestations = {};
+    for (const [rid, box, text] of attest) {
+      if (box.checked) {
+        if (!text.value.trim()) throw new Error(`Write the attestation statement for ${rid}.`);
+        attestations[rid] = text.value.trim();
+      }
+    }
+    const out = {decision, reason, attestations, actor: actor()};
+    if (decision === "override") out.override_verdict = verdict.value;
+    return out;
+  };
+}
+
+const TITLES = {question: "HITL-1 · one clarifying question", review: "HITL-2a · approve the test set and parameter model", signoff: "HITL-2b · sign the verdict"};
+
+function checkpointCard(runId, cp, onDone) {
+  const p = cp.payload;
+  const form = el("div");
+  const build = {question: questionForm, review: reviewForm, signoff: signoffForm}[cp.kind];
+  const msg = el("p", {class: "err"});
+  const card = el("section", {class: "card checkpoint"}, el("h2", {}, TITLES[cp.kind] || cp.kind));
+  if (!build) { card.append(el("pre", {class: "mono"}, JSON.stringify(p, null, 2))); return card; }
+  const collect = build(p, form);
+  const send = el("button", {onclick: async () => {
+    msg.textContent = ""; send.disabled = true;
+    try {
+      await postJSON(`/api/runs/${runId}/answer`, {payload_hash: cp.payload_hash, answer: collect()});
+      onDone();
+    } catch (e) { msg.textContent = e.message; send.disabled = false; }
+  }}, "Submit as " + (nameInput.value.trim() || "…"));
+  nameInput.addEventListener("input", () => { send.textContent = "Submit as " + (nameInput.value.trim() || "…"); });
+  card.append(cp.reason ? el("p", {class: "muted"}, "Parked: " + cp.reason + ". Answering resumes the run.") : "", form, send, msg);
+  return card;
+}
+
+// --- run view -------------------------------------------------------------------------------
+async function runView(runId) {
+  const head = el("div"), cpSlot = el("div"), logSlot = el("div"), reportSlot = el("div");
+  const evBody = el("tbody");
+  let lastSeq = -1, cpHash = null, reportShown = false;
+  app.replaceChildren(el("p", {}, el("a", {href: "#/"}, "← all runs")), head, cpSlot, reportSlot,
+    el("div", {class: "grid"},
+      el("section", {class: "card"}, el("h2", {}, "Event stream (audit log)"),
+        el("div", {class: "scroll"}, el("table", {class: "events"},
+          el("thead", {}, el("tr", {}, ["#", "time", "event", "step", "actor", "detail"].map(h => el("th", {}, h)))), evBody))),
+      el("div", {}, logSlot)));
+
+  async function refresh() {
+    const s = await getJSON("/api/runs/" + runId);
+    const v = s.verdict;
+    head.replaceChildren(
+      el("h2", {}, el("span", {class: "mono"}, runId), " ", chip(s.status)),
+      s.mode ? el("p", {class: "muted"}, `${s.mode} · spec ${s.spec_version}` + (s.auto_approve ? " · auto-approved" : "")) : "",
+      v ? el("div", {class: "banner " + (s.final || v)}, el("b", {class: "word"}, s.final || v),
+        s.final ? el("span", {}, "Final verdict, signed by ", el("b", {}, (s.signed_by || "").replace(/^human:/, "")))
+          : el("span", {}, "Proposed by the gate. ", el("span", {class: "unsigned"}, "NOT HUMAN SIGNED"), " Not final.")) : "",
+      s.halt_reason ? el("p", {class: "err"}, s.halt_reason) : "",
+      s.error ? el("p", {class: "err"}, s.error) : "",
+      el("details", {}, el("summary", {class: "muted"}, "Run metadata (presenter-only)"),
+        el("pre", {class: "mono"}, JSON.stringify(s.metadata, null, 2))));
+    const cp = s.checkpoint;
+    if (!cp) { cpSlot.replaceChildren(); cpHash = null; }
+    else if (cp.payload_hash !== cpHash) {
+      cpHash = cp.payload_hash;
+      cpSlot.replaceChildren(checkpointCard(runId, cp, () => { cpSlot.replaceChildren(el("p", {class: "muted"}, "Answer sent. The run continues…")); }));
+    }
+    logSlot.replaceChildren(s.controller_log.length ? el("section", {class: "card"}, el("h2", {}, "Controller"),
+      el("pre", {class: "mono"}, s.controller_log.join("\n"))) : "");
+    if (s.has_report && !reportShown && TERMINAL.has(s.status)) {
+      reportShown = true;
+      reportSlot.replaceChildren(el("section", {class: "card"}, el("h2", {}, "Report"),
+        el("p", {}, el("a", {href: `/runs/${runId}/report.html`, target: "_blank", rel: "noopener"}, "Open the report in a new tab")),
+        el("iframe", {src: `/runs/${runId}/report.html`, title: "Run report"})));
+    }
+    const evs = await getJSON(`/api/runs/${runId}/events?after=${lastSeq}`);
+    for (const e of evs) {
+      lastSeq = e.seq;
+      const cls = e.event.startsWith("hitl") ? "hitl" : (e.event === "node_failed" ? "fail" : "");
+      evBody.prepend(el("tr", {class: cls}, el("td", {}, e.seq), el("td", {class: "mono"}, e.ts.slice(11, 23)),
+        el("td", {}, e.event), el("td", {}, e.step), el("td", {}, e.actor),
+        el("td", {class: "mono"}, e.summary)));
+    }
+    return s.status;
+  }
+  const status = await refresh();
+  timer = setInterval(() => refresh().catch(() => {}), TERMINAL.has(status) ? 5000 : 1500);
+}
+
+async function route() {
+  clearInterval(timer);
+  const m = location.hash.match(/^#\/run\/([A-Za-z0-9_.-]+)$/);
+  try { await (m ? runView(m[1]) : home()); }
+  catch (e) { app.replaceChildren(el("p", {class: "err"}, e.message)); }
+}
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>

@@ -29,8 +29,8 @@ def test_no_pipeline_module_references_the_bug_control_api():
 def test_no_pipeline_module_imports_the_demo_package():
     offenders = []
     for path in _pipeline_files():
-        if path.name == "cli.py":
-            continue  # the CLI is the entry point that dispatches to demo commands
+        if path.name == "cli.py" or SRC / "console" in path.parents:
+            continue  # entry points (CLI, web console) dispatch runs through stlc.demo.launch
         for n in ast.walk(ast.parse(path.read_text("utf-8"))):
             names = []
             if isinstance(n, ast.Import):

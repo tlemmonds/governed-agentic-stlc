@@ -1,0 +1,372 @@
+"""The web console (Phase 7, D10): watch runs, follow the event stream, answer the human
+checkpoints and open the report, in a browser.
+
+A local, single-user tool built on the D10 seams:
+
+* runs are started and resumed through ``stlc.demo.launch`` (a live run executes only under
+  the demo controller), with a :class:`~stlc.hitl.WebHumanGate` as the human gate;
+* the event stream is the run's hash-chained ``audit.jsonl``, read-only;
+* checkpoints come from ``pending.json`` (a run waiting in this process) or ``parked.json`` (a
+  run that parked, possibly before a restart); an answer is accepted only for the checkpoint
+  whose payload hash it names, from a named human, and is re-validated by the graph;
+* the report is the run's own ``report.html``, rendered from ``bundle.json``.
+
+Standard library HTTP only. It binds to 127.0.0.1 by default and has no login: the approver's
+name is self-declared, so this is a demo console, not an identity system (an SSO identity
+would replace the name field). State-changing requests must be same-origin JSON carrying the
+``X-STLC-Console`` header, which a cross-site page cannot send without a preflight.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from stlc.config import REPO_ROOT
+from stlc.demo.launch import launch, relaunch
+from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
+from stlc.runner import RUNS_ROOT, RunConfig, new_run_id
+
+STATIC = Path(__file__).parent / "static"
+DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
+PRESETS = ("none", "demo-red", "flaky")
+SPEC_VERSIONS = ("current", "pre_correction")
+RUN_ID = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+
+
+class ConsoleError(Exception):
+    def __init__(self, status: HTTPStatus, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass
+class Handle:
+    """A run this console process is driving."""
+
+    gate: WebHumanGate
+    thread: threading.Thread | None = None
+    log: list[str] = field(default_factory=list)
+    error: str | None = None
+    outcome: dict[str, Any] | None = None
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+class Console:
+    def __init__(
+        self,
+        runs_root: Path = RUNS_ROOT,
+        *,
+        allow_live: bool = False,
+        wait_timeout_s: float = 5400,  # under the AUT lock's 2 h staleness window
+        registry_path: Path | None = None,
+        replay_decisions: Path = DEMO_DECISIONS,
+        live_decisions: Path = DECISIONS_PATH,
+    ):
+        self.runs_root = Path(runs_root)
+        self.allow_live = allow_live
+        self.wait_timeout_s = wait_timeout_s
+        self.registry_path = registry_path
+        self.replay_decisions = replay_decisions
+        self.live_decisions = live_decisions
+        self.handles: dict[str, Handle] = {}
+        self._lock = threading.Lock()
+
+    # --- reading -------------------------------------------------------------------------
+
+    def _dir(self, run_id: str) -> Path:
+        if not RUN_ID.match(run_id) or not (self.runs_root / run_id / "run.json").exists():
+            raise ConsoleError(HTTPStatus.NOT_FOUND, f"no run {run_id!r}")
+        return self.runs_root / run_id
+
+    def _alive(self, run_id: str) -> Handle | None:
+        h = self.handles.get(run_id)
+        return h if h and h.thread and h.thread.is_alive() else None
+
+    def state(self, run_id: str) -> dict[str, Any]:
+        if run_id in self.handles and not (self.runs_root / run_id / "run.json").exists():
+            h = self.handles[run_id]
+            return {
+                "run_id": run_id,
+                "status": "error" if h.error else "starting",
+                "checkpoint": None,
+                "has_report": False,
+                "controller_log": h.log[-50:],
+                "error": h.error,
+                "metadata": {},
+            }
+        d = self._dir(run_id)
+        cfg = _read_json(d / "run.json") or {}
+        bundle = _read_json(d / "bundle.json")
+        pending = _read_json(d / "pending.json")
+        parked = _read_json(d / "parked.json")
+        handle = self.handles.get(run_id)
+        if self._alive(run_id):
+            status = "waiting_for_human" if pending else "running"
+        elif parked:
+            status, pending = "parked", parked
+        elif bundle:
+            status = bundle["run"]["status"]
+        elif handle and handle.error:
+            status = "error"
+        else:
+            status = "in_progress_or_interrupted"
+        verdict = (bundle or {}).get("verdict") or {}
+        return {
+            "run_id": run_id,
+            "status": status,
+            "mode": cfg.get("mode"),
+            "spec_version": cfg.get("spec_version"),
+            "auto_approve": cfg.get("auto_approve"),
+            "started": run_id[4:19] if run_id.startswith("run-") else None,
+            "verdict": verdict.get("proposed"),
+            "final": verdict.get("final"),
+            "signed_by": verdict.get("signed_by"),
+            "human_signed": verdict.get("human_signed"),
+            "halt_reason": (bundle or {}).get("run", {}).get("halt_reason"),
+            "checkpoint": pending,
+            "has_report": (d / "report.html").exists(),
+            "controller_log": handle.log[-50:] if handle else [],
+            "error": handle.error if handle else None,
+            # presenter-only; the UI shows it collapsed, as the report does
+            "metadata": cfg.get("metadata", {}),
+        }
+
+    def runs(self) -> list[dict[str, Any]]:
+        if not self.runs_root.exists():
+            return []
+        ids = sorted(
+            (p.parent.name for p in self.runs_root.glob("*/run.json")),
+            key=lambda r: (self.runs_root / r / "run.json").stat().st_mtime,
+            reverse=True,
+        )
+        out = []
+        for rid in ids[:200]:
+            s = self.state(rid)
+            s.pop("checkpoint", None)
+            s.pop("controller_log", None)
+            out.append(s)
+        return out
+
+    def events(self, run_id: str, after: int = -1) -> list[dict[str, Any]]:
+        if run_id in self.handles and not (self.runs_root / run_id).exists():
+            return []
+        path = self._dir(run_id) / "audit.jsonl"
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if r["seq"] <= after:
+                continue
+            detail = r.get("detail") or r.get("human_decision") or {}
+            out.append(
+                {
+                    "seq": r["seq"],
+                    "ts": r["ts"],
+                    "event": r["event"],
+                    "step": r["step"],
+                    "actor": r["actor"],
+                    "summary": json.dumps(detail, default=str)[:280] if detail else "",
+                }
+            )
+        return out
+
+    def report_path(self, run_id: str) -> Path:
+        path = self._dir(run_id) / "report.html"
+        if not path.exists():
+            raise ConsoleError(HTTPStatus.NOT_FOUND, "no report yet")
+        return path
+
+    # --- acting --------------------------------------------------------------------------
+
+    def _drive(self, run_id: str, handle: Handle, fn) -> None:
+        def body() -> None:
+            try:
+                handle.outcome = fn().model_dump()
+            except Exception as exc:  # noqa: BLE001 - shown in the console, never swallowed
+                handle.error = f"{type(exc).__name__}: {exc}"
+                handle.log.append(f"ERROR {handle.error}")
+
+        handle.thread = threading.Thread(target=body, name=f"run-{run_id}", daemon=True)
+        handle.thread.start()
+
+    def start_run(self, bugs: str, mode: str, spec_version: str) -> str:
+        if bugs not in PRESETS or spec_version not in SPEC_VERSIONS:
+            raise ConsoleError(HTTPStatus.BAD_REQUEST, "unknown preset or spec version")
+        if mode not in ("replay", "live"):
+            raise ConsoleError(HTTPStatus.BAD_REQUEST, "mode must be replay or live")
+        if mode == "live" and not self.allow_live:
+            raise ConsoleError(
+                HTTPStatus.BAD_REQUEST, "live runs are off: start the console with --allow-live"
+            )
+        run_id = new_run_id()
+        cfg = RunConfig(
+            run_id=run_id,
+            mode=mode,
+            spec_version=spec_version,
+            fixture_set=bugs if mode == "replay" else None,
+            decisions_path=str(self.replay_decisions if mode == "replay" else self.live_decisions),
+            metadata={"aut_bug_preset": bugs, "mode": mode, "channel": "web-console"},
+            **({"registry_path": str(self.registry_path)} if self.registry_path else {}),
+        )
+        handle = Handle(WebHumanGate(self.runs_root / run_id, self.wait_timeout_s))
+        with self._lock:
+            self.handles[run_id] = handle
+        self._drive(
+            run_id, handle, lambda: launch(cfg, handle.gate, self.runs_root, log=handle.log.append)
+        )
+        return run_id
+
+    def answer(self, run_id: str, payload_hash: str, answer: dict[str, Any]) -> str:
+        d = self._dir(run_id)
+        with self._lock:
+            live = self._alive(run_id)
+            pending = _read_json(d / "pending.json") if live else None
+            parked = None if live else _read_json(d / "parked.json")
+            current = pending or parked
+            if not current or current.get("payload_hash") != payload_hash:
+                raise ConsoleError(
+                    HTTPStatus.CONFLICT, "that checkpoint is no longer pending; reload the run"
+                )
+            try:
+                clean = validate_answer(current["kind"], answer)
+            except ValueError as exc:
+                raise ConsoleError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+            if live:
+                live.gate.submit(payload_hash, clean)
+                return "delivered"
+            # Parked (possibly before a restart): resume with this answer for that checkpoint.
+            handle = Handle(
+                WebHumanGate(d, self.wait_timeout_s, seed=(payload_hash, clean)),
+                log=list(self.handles[run_id].log) if run_id in self.handles else [],
+            )
+            self.handles[run_id] = handle
+        self._drive(
+            run_id,
+            handle,
+            lambda: relaunch(run_id, handle.gate, self.runs_root, log=handle.log.append),
+        )
+        return "resumed"
+
+
+# --- HTTP ------------------------------------------------------------------------------------
+
+
+def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "stlc-console"
+
+        def log_message(self, *args: Any) -> None:  # quiet: the console is the UI
+            return
+
+        def _send(self, status: int, body: bytes, ctype: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj: Any, status: int = 200) -> None:
+            self._send(status, json.dumps(obj, default=str).encode(), "application/json")
+
+        def _error(self, status: HTTPStatus, message: str) -> None:
+            self._json({"error": message}, status)
+
+        def do_GET(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            parts = [p for p in url.path.split("/") if p]
+            try:
+                if url.path == "/":
+                    page = (STATIC / "console.html").read_bytes()
+                    self._send(200, page, "text/html; charset=utf-8")
+                elif parts == ["api", "config"]:
+                    self._json(
+                        {
+                            "allow_live": console.allow_live,
+                            "presets": PRESETS,
+                            "spec_versions": SPEC_VERSIONS,
+                        }
+                    )
+                elif parts == ["api", "runs"]:
+                    self._json(console.runs())
+                elif len(parts) == 3 and parts[:2] == ["api", "runs"]:
+                    self._json(console.state(parts[2]))
+                elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "events":
+                    after = int(parse_qs(url.query).get("after", ["-1"])[0])
+                    self._json(console.events(parts[2], after))
+                elif len(parts) == 3 and parts[0] == "runs" and parts[2] == "report.html":
+                    body = console.report_path(parts[1]).read_bytes()
+                    self._send(200, body, "text/html; charset=utf-8")
+                else:
+                    self._error(HTTPStatus.NOT_FOUND, "not found")
+            except ConsoleError as exc:
+                self._error(exc.status, str(exc))
+            except ValueError:
+                self._error(HTTPStatus.BAD_REQUEST, "bad request")
+
+        def _same_origin(self) -> bool:
+            if self.headers.get("X-STLC-Console") != "1":
+                return False
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                return False
+            origin = self.headers.get("Origin")
+            return origin is None or urlparse(origin).netloc == self.headers.get("Host")
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._same_origin():
+                self._error(HTTPStatus.FORBIDDEN, "cross-origin or non-console request refused")
+                return
+            parts = [p for p in urlparse(self.path).path.split("/") if p]
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 2_000_000:
+                    raise ConsoleError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "body too large")
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+                if parts == ["api", "runs"]:
+                    rid = console.start_run(
+                        str(body.get("bugs", "none")),
+                        str(body.get("mode", "replay")),
+                        str(body.get("spec_version", "current")),
+                    )
+                    self._json({"run_id": rid}, HTTPStatus.CREATED)
+                elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "answer":
+                    result = console.answer(
+                        parts[2], str(body.get("payload_hash", "")), body.get("answer") or {}
+                    )
+                    self._json({"result": result})
+                else:
+                    self._error(HTTPStatus.NOT_FOUND, "not found")
+            except ConsoleError as exc:
+                self._error(exc.status, str(exc))
+            except ValueError:
+                self._error(HTTPStatus.BAD_REQUEST, "malformed JSON body")
+
+    return Handler
+
+
+def serve(console: Console, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    """Create the server (the caller runs ``serve_forever``)."""
+    httpd = ThreadingHTTPServer((host, port), make_handler(console))
+    httpd.daemon_threads = True
+    return httpd

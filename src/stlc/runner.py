@@ -22,7 +22,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from stlc.audit import AuditLog
+from stlc.audit import AuditLog, sha256_json
 from stlc.config import REPO_ROOT
 from stlc.coverage.engine import get_engine
 from stlc.execution.backend import ExecutionBackend
@@ -169,9 +169,16 @@ def _drive(cfg: RunConfig, run_dir: Path, gate: HumanGate, first_input: Any) -> 
             try:
                 answer = gate.respond(payload)
             except ParkRun as exc:
+                # The checkpoint itself is saved too, so a later answer (the web console's,
+                # after a restart) can be matched to exactly this checkpoint by its hash.
+                parked = {
+                    "kind": payload.get("kind"),
+                    "reason": str(exc),
+                    "payload_hash": sha256_json(payload),
+                    "payload": payload,
+                }
                 (run_dir / "parked.json").write_text(
-                    json.dumps({"kind": payload.get("kind"), "reason": str(exc)}, indent=2),
-                    encoding="utf-8",
+                    json.dumps(parked, indent=2, default=str), encoding="utf-8"
                 )
                 audit.append(
                     "runner", "system", detail={"parked": payload.get("kind"), "reason": str(exc)}

@@ -1,4 +1,5 @@
-"""Shared fixtures. Tests run with NO network: any socket connect fails unless marked ``live``."""
+"""Shared fixtures. Tests run with NO network: any non-loopback socket connect fails unless
+marked ``live``."""
 
 from __future__ import annotations
 
@@ -15,11 +16,23 @@ def _no_network(request, monkeypatch):
     if request.node.get_closest_marker("live"):
         return
 
-    def guard(*_args, **_kwargs):
+    real_connect, real_create = socket.socket.connect, socket.create_connection
+
+    def _loopback(address) -> bool:  # the in-process console server; never the network
+        return isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1", "localhost")
+
+    def guard_connect(sock, address, *args, **kwargs):
+        if _loopback(address):
+            return real_connect(sock, address, *args, **kwargs)
         raise RuntimeError("network access attempted in an offline test")
 
-    monkeypatch.setattr(socket.socket, "connect", guard)
-    monkeypatch.setattr(socket, "create_connection", guard)
+    def guard_create(address, *args, **kwargs):
+        if _loopback(address):
+            return real_create(address, *args, **kwargs)
+        raise RuntimeError("network access attempted in an offline test")
+
+    monkeypatch.setattr(socket.socket, "connect", guard_connect)
+    monkeypatch.setattr(socket, "create_connection", guard_create)
 
 
 def pytest_collection_modifyitems(config, items):
