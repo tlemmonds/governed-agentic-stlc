@@ -403,7 +403,7 @@ def impact_cmd(
 
 @app.command("console")
 def console_cmd(
-    host: str = typer.Option("127.0.0.1", help="Bind address (keep it local: no login)."),
+    host: str = typer.Option("127.0.0.1", help="Bind address (keep it local: demo SSO only)."),
     port: int = typer.Option(8765),
     allow_live: bool = typer.Option(
         False, "--allow-live", help="Allow starting live runs (Kane + HyperExecute, AUT flags)."
@@ -418,11 +418,18 @@ def console_cmd(
     _load_dotenv()
     if host not in ("127.0.0.1", "localhost", "::1"):
         console.print(
-            "[bold red]WARNING[/] the console has no login and the approver name is "
-            "self-declared; binding beyond localhost exposes the human checkpoints."
+            "[bold red]WARNING[/] demo SSO signs everyone in as the configured login; "
+            "binding beyond localhost exposes the human checkpoints."
         )
-    httpd = serve(Console(allow_live=allow_live, wait_timeout_s=wait_minutes * 60), host, port)
+    gate = Console(allow_live=allow_live, wait_timeout_s=wait_minutes * 60)
+    who = gate.identity.current()
+    httpd = serve(gate, host, port)
     console.print(f"GATE console on http://{host}:{httpd.server_port}/ (Ctrl+C to stop)")
+    console.print(
+        f"signed in as {who.login} ({who.provider}, not verified)"
+        if who
+        else "[yellow]nobody signed in[/]: set GATE_DEMO_USER in .env; GATE is read-only until then"
+    )
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

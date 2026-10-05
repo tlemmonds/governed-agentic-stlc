@@ -33,6 +33,10 @@ color:#fff;font-size:15px;box-shadow:inset 0 0 0 1.5px #ffffff2e}
 .nav{display:flex;gap:4px;margin-right:auto;margin-left:12px}
 .nav a{padding:6px 12px;border-radius:6px;color:var(--muted)}
 .nav a.active{color:var(--fg);background:var(--chip);font-weight:600}
+.who{display:flex;align-items:center;gap:10px;font-size:14px;line-height:1.25}
+.who .mono{font-size:12px}
+.avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-size:13px;
+font-weight:700;background:var(--ed-brand);color:#fff}
 main{max-width:1240px;margin:0 auto;padding:16px}
 a{color:var(--accent)}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;
@@ -108,18 +112,13 @@ table.tc td.mono{font-size:12px}
     <span class="agent-name" title="Governed Agentic Testing Engine">GATE</span>
   </a>
   <nav class="nav"><a href="#/" id="nav-test">Test</a><a href="#/runs" id="nav-runs">Runs</a></nav>
-  <div><label for="approver">Your name (recorded as the accountable approver)</label>
-    <input id="approver" placeholder="e.g. Todd Lemmonds" autocomplete="name"></div>
+  <div class="who" id="who" aria-live="polite"></div>
 </header>
 <main id="app"></main>
 <script>
 "use strict";
 const app = document.getElementById("app");
-const nameInput = document.getElementById("approver");
-try { nameInput.value = localStorage.getItem("stlc.approver") || ""; } catch (e) {}
-nameInput.addEventListener("input", () => {
-  try { localStorage.setItem("stlc.approver", nameInput.value.trim()); } catch (e) {}
-});
+let USER = null;  // the signed-in user, from the server; the page never names anyone
 const TERMINAL = new Set(["complete", "failed_closed", "rejected", "error"]);
 let timer = null;
 
@@ -151,10 +150,19 @@ async function postJSON(url, obj) {
   if (!r.ok) throw new Error(body.error || r.statusText);
   return body;
 }
+// The server records the signed-in user and overwrites any actor sent from here.
 function actor() {
-  const n = nameInput.value.trim();
-  if (!n) { nameInput.focus(); throw new Error("Enter your name first: answers are recorded against a named human."); }
-  return "human:" + n;
+  if (!USER) throw new Error("Nobody is signed in: set GATE_DEMO_USER in .env and restart GATE.");
+  return "human:" + USER.login;
+}
+function showUser(u) {
+  USER = u;
+  const box = document.getElementById("who");
+  box.replaceChildren(...(u
+    ? [el("span", {class: "avatar", "aria-hidden": "true"}, u.name.split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase()),
+       el("span", {}, el("b", {}, u.name), el("br"), el("span", {class: "muted mono"}, u.login)),
+       u.verified ? "" : el("span", {class: "chip YELLOW", title: "Stand-in for company SSO: this login was configured, not authenticated"}, "demo SSO")]
+    : [el("span", {class: "chip RED", title: "Set GATE_DEMO_USER in .env and restart GATE"}, "not signed in")]));
 }
 
 // --- home: "What would you like to test today?" ---------------------------------------------
@@ -453,8 +461,8 @@ function checkpointCard(runId, cp, onDone) {
       await postJSON(`/api/runs/${runId}/answer`, {payload_hash: cp.payload_hash, answer: collect()});
       onDone();
     } catch (e) { msg.textContent = e.message; send.disabled = false; }
-  }}, "Submit as " + (nameInput.value.trim() || "…"));
-  nameInput.addEventListener("input", () => { send.textContent = "Submit as " + (nameInput.value.trim() || "…"); });
+  }}, USER ? "Submit as " + USER.name : "Sign in to answer");
+  if (!USER) send.disabled = true;
   card.append(cp.reason ? el("p", {class: "muted"}, "Parked: " + cp.reason + ". Answering resumes the run.") : "", form, send, msg);
   return card;
 }
@@ -537,7 +545,7 @@ async function route() {
   catch (e) { app.replaceChildren(el("p", {class: "err"}, e.message)); }
 }
 window.addEventListener("hashchange", route);
-route();
+getJSON("/api/config").then(c => showUser(c.user)).catch(() => showUser(null)).finally(route);
 </script>
 </body>
 </html>

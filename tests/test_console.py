@@ -16,12 +16,14 @@ from pathlib import Path
 import pytest
 
 from stlc.config import REPO_ROOT
+from stlc.console.identity import DemoSso, IdentityNotConfigured
 from stlc.console.server import Console, serve
 from stlc.hitl import ParkRun, WebHumanGate, validate_answer
 
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
 REGISTRY = REPO_ROOT / "scenarios" / "registry.json"
-HUMAN = "human:Web Tester"
+LOGIN = "web.tester@everdemo.example"  # synthetic demo-SSO login
+HUMAN = f"human:{LOGIN}"
 
 
 class Client:
@@ -86,6 +88,7 @@ def _console(tmp_path: Path, **kw) -> Console:
         replay_decisions=tmp_path / "decisions.yaml",
         story_links={},
         stories=kw.pop("stories", FakeStories()),
+        identity=kw.pop("identity", DemoSso(LOGIN, "Web Tester")),
         **kw,
     )
 
@@ -109,7 +112,7 @@ def test_a_run_is_answered_and_signed_in_the_browser(tmp_path):
             f"/api/runs/{rid}/answer",
             {
                 "payload_hash": review["payload_hash"],
-                "answer": {"decision": "approve", "actor": HUMAN},
+                "answer": {"decision": "approve", "actor": "human:Someone Else"},
             },
         ) == (200, {"result": "delivered"})
 
@@ -130,11 +133,14 @@ def test_a_run_is_answered_and_signed_in_the_browser(tmp_path):
         s = c.wait(rid, lambda s: s["status"] == "complete")
         assert (s["verdict"], s["final"], s["signed_by"]) == ("GREEN", "GREEN", HUMAN)
         assert s["human_signed"] and s["metadata"]["channel"] == "web-console"
+        assert s["metadata"]["started_by"] == HUMAN
+        assert s["metadata"]["identity"] == {"provider": "demo-sso", "verified": False}
         assert b"release confidence" in c.get(f"/runs/{rid}/report.html")
         events = c.get(f"/api/runs/{rid}/events")
         assert [e["seq"] for e in events] == list(range(len(events)))
         hitl = [e for e in events if e["event"] == "hitl_resolved"]
         assert {e["actor"] for e in hitl} >= {HUMAN}
+        assert not any("Someone Else" in e["actor"] for e in events)
         assert c.get(f"/api/runs/{rid}/events?after={events[-3]['seq']}") == events[-2:]
         assert [r["run_id"] for r in c.get("/api/runs")] == [rid]
     finally:
@@ -183,12 +189,6 @@ def test_refuses_cross_origin_non_human_and_live_requests(tmp_path):
 
         rid = c.post("/api/runs", body)[1]["run_id"]
         cp = c.wait(rid, _at("review"))["checkpoint"]
-        for actor in ("auto-approve (non-human)", "human:", "Web Tester"):
-            ans = {
-                "payload_hash": cp["payload_hash"],
-                "answer": {"decision": "approve", "actor": actor},
-            }
-            assert c.post(f"/api/runs/{rid}/answer", ans)[0] == 400, actor
         bad = {"payload_hash": cp["payload_hash"], "answer": {"decision": "maybe", "actor": HUMAN}}
         assert c.post(f"/api/runs/{rid}/answer", bad)[0] == 400
         with pytest.raises(urllib.error.HTTPError):
@@ -380,3 +380,24 @@ def test_story_card_lists_existing_test_cases_per_criterion(tmp_path):
     assert {t["result"] for t in first["test_cases"]} == {"PASS"}
     assert third["requirements"] == [] and third["test_cases"] == []
     assert sorted((tmp_path / "reg.json").read_text("utf-8")) == before  # nothing created
+
+
+def test_nobody_signed_in_means_nothing_is_recorded(tmp_path):
+    c = Client(_console(tmp_path, identity=DemoSso(None)))
+    try:
+        assert c.get("/api/config")["user"] is None
+        assert c.post("/api/runs", {"bugs": "none", "mode": "replay"})[0] == 401
+        assert c.post("/api/chat", {"text": "test story 169"})[0] == 401
+        assert c.post("/api/runs/x/answer", {"payload_hash": "h", "answer": {}})[0] == 401
+        assert c.get("/api/runs") == []
+    finally:
+        c.close()
+
+
+def test_demo_sso_identity():
+    who = DemoSso("QA.Engineer@EverDemo.example").current()
+    assert who.login == "qa.engineer@everdemo.example" and who.name == "Qa Engineer"
+    assert who.actor == "human:qa.engineer@everdemo.example" and who.verified is False
+    assert DemoSso("  ").current() is None
+    with pytest.raises(IdentityNotConfigured):
+        DemoSso("Todd Lemmonds")  # a typed name is not a login

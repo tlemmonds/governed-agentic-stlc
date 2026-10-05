@@ -187,15 +187,19 @@ Runs live on their own page (**Runs** in the header). The console also lets you:
 
 - start a run and follow its event stream (the hash-chained audit log) as it happens;
 - answer HITL-1, HITL-2a (approve, edit as JSON, or reject) and HITL-2b (sign or override,
-  attest NFR-04) in the browser, under your name;
+  attest NFR-04) in the browser, as the signed-in user;
 - open the report when the run completes.
 
 A run waits at a checkpoint for up to 90 minutes, then parks. Answering a parked run resumes it,
 even after the console restarts. An answer applies only to the checkpoint it was written for
 (matched by hash). A live run executes only under the demo controller, including when it resumes.
 
-The console has no login, and the approver's name is self-declared. It binds to localhost, and
-in a real deployment an SSO identity would replace the name field.
+The approver is the signed-in user, shown in the header, never a name typed into the page.
+EverDemo has no company directory, so the demo spoofs SSO: set `GATE_DEMO_USER` (a login such
+as `qa.engineer@everdemo.example`) and optionally `GATE_DEMO_NAME` in `.env`. The header marks
+it "demo SSO" and each run records the identity as unverified. Without a login GATE is
+read-only. It binds to localhost; a real deployment swaps in the company identity provider
+(D20).
 
 ### Verify the audit trail
 
@@ -249,7 +253,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D16) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D20) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 
@@ -270,5 +274,5 @@ outside `demo/` imports the bug-control client.
   declared out of scope).
 - **The deferred requirement backlog (D14):** origination, sign-in and admin flows, input
   validation, and the NFRs.
-- **Console identity:** SSO-backed approvers and role-based sign-off in place of the
-  self-declared name, plus a hosted deployment of the console.
+- **Console identity:** a real identity provider in place of demo SSO (D20), role-based
+  sign-off, and a hosted deployment of the console.

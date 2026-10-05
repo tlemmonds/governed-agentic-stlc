@@ -11,10 +11,12 @@ A local, single-user tool built on the D10 seams:
   whose payload hash it names, from a named human, and is re-validated by the graph;
 * the report is the run's own ``report.html``, rendered from ``bundle.json``.
 
-Standard library HTTP only. It binds to 127.0.0.1 by default and has no login: the approver's
-name is self-declared, so this is a demo console, not an identity system (an SSO identity
-would replace the name field). State-changing requests must be same-origin JSON carrying the
-``X-STLC-Console`` header, which a cross-site page cannot send without a preflight.
+Standard library HTTP only. It binds to 127.0.0.1 by default. The person recorded on every
+answer, chat turn and run is the signed-in identity from :mod:`stlc.console.identity`, resolved
+on the server; the page cannot name someone else. This demo signs in through ``DemoSso``, a
+stand-in for company SSO that is shown as unverified everywhere. State-changing requests must
+be same-origin JSON carrying the ``X-STLC-Console`` header, which a cross-site page cannot send
+without a preflight.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from stlc.audit import AuditLog
 from stlc.config import REPO_ROOT
+from stlc.console.identity import DemoSso, Identity, IdentityProvider
 from stlc.demo.launch import launch, relaunch
 from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
 from stlc.runner import RUNS_ROOT, RunConfig, new_run_id
@@ -108,6 +111,7 @@ class Console:
         llm_client: Any = None,  # Anthropic client for the intake agent (tests: a fake)
         agent_enabled: bool | None = None,  # default: on when a key is configured
         story_links: dict[int, dict] | None = None,  # default: config/story_links.yaml
+        identity: IdentityProvider | None = None,  # default: demo SSO from .env
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -128,8 +132,19 @@ class Console:
             else bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
         )
         self.chats: dict[str, Any] = {}
+        self.identity = identity if identity is not None else DemoSso.from_env()
 
     # --- reading -------------------------------------------------------------------------
+
+    def signed_in(self) -> Identity:
+        """The signed-in user, or a refusal: nothing is recorded against nobody."""
+        who = self.identity.current()
+        if who is None:
+            raise ConsoleError(
+                HTTPStatus.UNAUTHORIZED,
+                "nobody is signed in: set GATE_DEMO_USER in .env (demo SSO) and restart GATE",
+            )
+        return who
 
     def _dir(self, run_id: str) -> Path:
         if not RUN_ID.match(run_id) or not (self.runs_root / run_id / "run.json").exists():
@@ -461,7 +476,8 @@ class Console:
 
     # --- chat --------------------------------------------------------------------------
 
-    def chat(self, session_id: str | None, text: str, actor: str) -> dict[str, Any]:
+    def chat(self, session_id: str | None, text: str) -> dict[str, Any]:
+        actor = self.signed_in().actor
         text = text.strip()[:4000]
         if not text:
             raise ConsoleError(HTTPStatus.BAD_REQUEST, "say something first")
@@ -539,9 +555,9 @@ class Console:
         mode: str,
         spec_version: str,
         story_id: int | None = None,
-        started_by: str | None = None,
         proposal: dict[str, Any] | None = None,
     ) -> str:
+        who = self.signed_in()
         if bugs not in PRESETS or spec_version not in SPEC_VERSIONS:
             raise ConsoleError(HTTPStatus.BAD_REQUEST, "unknown preset or spec version")
         if mode not in ("replay", "live"):
@@ -551,8 +567,8 @@ class Console:
                 HTTPStatus.BAD_REQUEST, "live runs are off: start the console with --allow-live"
             )
         metadata: dict[str, Any] = {"aut_bug_preset": bugs, "mode": mode, "channel": "web-console"}
-        if started_by:
-            metadata["started_by"] = started_by
+        metadata["started_by"] = who.actor
+        metadata["identity"] = {"provider": who.provider, "verified": who.verified}
         if proposal:
             # the agent proposed it; the human above started it (D18)
             metadata["proposed_by"] = {
@@ -593,6 +609,8 @@ class Console:
         return run_id
 
     def answer(self, run_id: str, payload_hash: str, answer: dict[str, Any]) -> str:
+        # the signed-in user answers; an actor sent by the page is overwritten, never trusted
+        answer = {**answer, "actor": self.signed_in().actor}
         d = self._dir(run_id)
         with self._lock:
             live = self._alive(run_id)
@@ -661,6 +679,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     self._json(
                         {
                             "agent": console.agent_enabled,
+                            "user": u.public() if (u := console.identity.current()) else None,
                             "allow_live": console.allow_live,
                             "presets": PRESETS,
                             "spec_versions": SPEC_VERSIONS,
@@ -706,12 +725,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                 if not isinstance(body, dict):
                     raise ValueError
                 if parts == ["api", "chat"]:
-                    actor = str(body.get("actor", ""))[:90]
-                    if not re.match(r"^human:\S", actor):
-                        raise ConsoleError(HTTPStatus.BAD_REQUEST, "enter your name first")
-                    self._json(
-                        console.chat(body.get("session_id"), str(body.get("text", "")), actor)
-                    )
+                    self._json(console.chat(body.get("session_id"), str(body.get("text", ""))))
                     return
                 if parts == ["api", "ask"]:
                     self._json(console.ask(str(body.get("text", ""))[:500]))
@@ -723,7 +737,6 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                         str(body.get("mode", "replay")),
                         str(body.get("spec_version", "current")),
                         int(story) if story is not None else None,
-                        started_by=str(body.get("actor", ""))[:90] or None,
                         proposal=body.get("proposal")
                         if isinstance(body.get("proposal"), dict)
                         else None,

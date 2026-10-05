@@ -12,12 +12,14 @@ import pytest
 from stlc.agents.intake import TOOL_NAMES, TOOLS, ChatSession, IntakeAgent
 from stlc.audit import AuditLog, verify
 from stlc.config import REPO_ROOT
+from stlc.console.identity import DemoSso
 from stlc.console.server import Console
 from stlc.llm_gateway import LLMError, LLMSettings
 
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
 REGISTRY = REPO_ROOT / "scenarios" / "registry.json"
-HUMAN = "human:Chat Tester"
+LOGIN = "chat.tester@everdemo.example"  # synthetic demo-SSO login
+HUMAN = f"human:{LOGIN}"
 
 
 def text(t):
@@ -81,6 +83,7 @@ def _console(tmp_path: Path, client=None, **kw) -> Console:
         stories=FakeStories(),
         llm_client=client,
         agent_enabled=client is not None,
+        identity=DemoSso(LOGIN),
         **kw,
     )
 
@@ -228,9 +231,9 @@ def test_chat_endpoint_keeps_the_conversation_and_records_who_started_the_run(tm
         resp("end_turn", text("You're welcome.")),
     )
     con = _console(tmp_path, client)
-    first = con.chat(None, "test story 169", HUMAN)
+    first = con.chat(None, "test story 169")
     assert first["mode"] == "agent" and first["cards"][0]["type"] == "proposal"
-    second = con.chat(first["session_id"], "thanks", HUMAN)
+    second = con.chat(first["session_id"], "thanks")
     assert second["session_id"] == first["session_id"]
     assert len(client.calls[2]["messages"]) == 5  # the first turn's messages plus this one
 
@@ -239,7 +242,6 @@ def test_chat_endpoint_keeps_the_conversation_and_records_who_started_the_run(tm
         "replay",
         "current",
         169,
-        started_by=HUMAN,
         proposal={"session_id": first["session_id"], "reason": "Check story 169"},
     )
     meta = con.handles[rid].gate  # started; wait for its run.json
@@ -256,7 +258,7 @@ def test_chat_endpoint_keeps_the_conversation_and_records_who_started_the_run(tm
 
 def test_without_a_key_the_console_falls_back_to_pattern_mode(tmp_path):
     con = _console(tmp_path, None)
-    res = con.chat(None, "I would like to test user story 169", HUMAN)
+    res = con.chat(None, "I would like to test user story 169")
     assert res["mode"] == "pattern" and res["cards"][0]["story"]["id"] == 169
 
 
