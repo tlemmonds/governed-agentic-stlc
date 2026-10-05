@@ -412,3 +412,40 @@ def test_page_never_builds_html_from_strings():
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert sink not in script, sink
     assert "function md(" in script and 'rel: "noopener noreferrer"' in script
+
+
+def test_conversations_are_saved_listed_and_private(tmp_path):
+    c = Client(_console(tmp_path, agent_enabled=False))
+    try:
+        assert c.get("/api/chats") == []
+        status, first = c.post("/api/chat", {"text": "I would like to test user story 169"})
+        assert status == 200 and first["session_id"].startswith("chat-")
+        assert first["title"] == "Story 169 · Cash advance receipt"
+        sid = first["session_id"]
+        assert c.post("/api/chat", {"session_id": sid, "text": "hello"})[1]["session_id"] == sid
+        assert c.post("/api/chat", {"text": "story 999"})[0] == 404  # a failed turn saves nothing
+        (row,) = c.get("/api/chats")
+        assert (row["id"], row["turns"]) == (sid, 2)
+        conv = c.get(f"/api/chats/{sid}")
+        assert [t["user"] for t in conv["turns"]] == [
+            "I would like to test user story 169",
+            "hello",
+        ]
+        assert conv["turns"][0]["reply"]["cards"][0]["story"]["id"] == 169
+        assert conv["owner"] == LOGIN
+    finally:
+        c.close()
+    # another signed-in user sees none of it, and cannot open or continue it
+    other = Client(
+        _console(tmp_path, agent_enabled=False, identity=DemoSso("someone.else@everdemo.example"))
+    )
+    try:
+        assert other.get("/api/chats") == []
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            other.get(f"/api/chats/{sid}")
+        assert exc.value.code == 404
+        assert other.post("/api/chat", {"session_id": sid, "text": "hi"})[0] == 404
+        with pytest.raises(urllib.error.HTTPError):
+            other.get("/api/chats/..%2Fsecrets")
+    finally:
+        other.close()

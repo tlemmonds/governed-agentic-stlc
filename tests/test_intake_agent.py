@@ -271,3 +271,18 @@ def test_search_ranks_by_matched_words_and_finds_section_matches(tmp_path):
     assert all(rows[i]["matched"] for i in range(len(rows)))
     assert len(rows[0]["matched"]) >= len(rows[-1]["matched"])
     assert con.search_requirements("the and") == []
+
+
+def test_a_reopened_conversation_keeps_its_context_after_a_restart(tmp_path):
+    first = FakeClient(resp("end_turn", text("Story 169 is about cash advances.")))
+    con = _console(tmp_path, first)
+    sid = con.chat(None, "what is story 169?")["session_id"]
+    later = FakeClient(resp("end_turn", text("Yes, the same story.")))
+    restarted = _console(tmp_path, later)  # a new process: nothing in memory
+    out = restarted.chat(sid, "and is that the one we discussed?")
+    assert out["session_id"] == sid and out["text"] == "Yes, the same story."
+    sent = later.calls[0]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+    assert sent[0]["content"] == "what is story 169?"
+    assert sent[1]["content"] == "Story 169 is about cash advances."
+    assert len(restarted.conversation(sid)["turns"]) == 2

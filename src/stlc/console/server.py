@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -35,9 +34,11 @@ from urllib.parse import parse_qs, urlparse
 
 from stlc.audit import AuditLog
 from stlc.config import REPO_ROOT
+from stlc.console.conversations import ConversationStore, NotYours, new_id
 from stlc.console.identity import DemoSso, Identity, IdentityProvider
 from stlc.demo.launch import launch, relaunch
 from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
+from stlc.redact import redact_text
 from stlc.runner import RUNS_ROOT, RunConfig, new_run_id
 from stlc.stories.ado import (
     AdoStories,
@@ -136,6 +137,7 @@ class Console:
         self.chats: dict[str, Any] = {}
         self.identity = identity if identity is not None else DemoSso.from_env()
         self._tm = test_manager
+        self.conv_store = ConversationStore(self.runs_root / "_console" / "conversations")
 
     # --- reading -------------------------------------------------------------------------
 
@@ -519,51 +521,85 @@ class Console:
 
     # --- chat --------------------------------------------------------------------------
 
+    def conversations(self) -> list[dict[str, Any]]:
+        who = self.identity.current()
+        return self.conv_store.list(who.login) if who else []
+
+    def conversation(self, sid: str) -> dict[str, Any]:
+        try:
+            conv = self.conv_store.get(sid, self.signed_in().login)
+        except (NotYours, ValueError):
+            conv = None  # someone else's conversation is simply not there
+        if conv is None:
+            raise ConsoleError(HTTPStatus.NOT_FOUND, "no such conversation")
+        return conv
+
+    def _agent_session(self, sid: str, turns: list[dict[str, Any]]) -> Any:
+        """The live chat session, or one rebuilt from the saved turns (text only) after a
+        restart, so GATE keeps the conversation's context. Its audit log continues."""
+        from stlc.agents.intake import ChatSession
+
+        session = self.chats.get(sid)
+        if session is None:
+            log = AuditLog(self.runs_root / "_console" / f"{sid}.jsonl", sid)
+            session = self.chats[sid] = ChatSession(id=sid, audit=log)
+            for t in turns:
+                reply = (t.get("reply") or {}).get("text") or "(shown as a card)"
+                session.messages += [
+                    {"role": "user", "content": t["user"]},
+                    {"role": "assistant", "content": reply},
+                ]
+            session.busy = threading.Lock()
+        return session
+
     def chat(self, session_id: str | None, text: str) -> dict[str, Any]:
-        actor = self.signed_in().actor
+        who = self.signed_in()
         text = text.strip()[:4000]
         if not text:
             raise ConsoleError(HTTPStatus.BAD_REQUEST, "say something first")
+        with self._lock:
+            conv = self.conversation(session_id) if session_id else None
+            sid = conv["id"] if conv else new_id()
+            turns = conv["turns"] if conv else []
         if not self.agent_enabled:
             res = self.ask(text)
-            cards = [{"type": "story", **res}] if res["kind"] == "story" else []
-            return {
+            reply: dict[str, Any] = {
                 "mode": "pattern",
-                "session_id": session_id,
                 "text": res.get("message", ""),
-                "cards": cards,
+                "cards": [{"type": "story", **res}] if res["kind"] == "story" else [],
                 "tools_used": [],
             }
-        from stlc.agents.intake import ChatSession, IntakeAgent
-        from stlc.llm_gateway import LLMError, LLMSettings
+        else:
+            from stlc.agents.intake import IntakeAgent
+            from stlc.llm_gateway import LLMError, LLMSettings
 
+            with self._lock:
+                session = self._agent_session(sid, turns)
+            if not session.busy.acquire(blocking=False):
+                raise ConsoleError(HTTPStatus.CONFLICT, "still answering your last message")
+            try:
+                settings = LLMSettings.from_env(
+                    effort=os.environ.get("CONSOLE_AGENT_EFFORT") or "medium"
+                )
+                result = IntakeAgent(self, settings, self.llm_client).turn(session, text, who.actor)
+            except LLMError as exc:
+                raise ConsoleError(
+                    HTTPStatus.BAD_GATEWAY, f"the agent is unavailable: {exc}"
+                ) from exc
+            finally:
+                session.busy.release()
+            reply = {
+                "mode": "agent",
+                "model": settings.model,
+                "text": result.text,
+                "cards": result.cards,
+                "tools_used": result.tools_used,
+            }
+        story = next((c["story"] for c in reply["cards"] if c.get("type") == "story"), None)
+        title = f"Story {story['id']} · {story.get('title', '')}" if story else None
         with self._lock:
-            session = self.chats.get(session_id or "")
-            if session is None:
-                sid = "chat-" + secrets.token_hex(6)
-                log = AuditLog(self.runs_root / "_console" / f"{sid}.jsonl", sid)
-                session = self.chats[sid] = ChatSession(id=sid, audit=log)
-                session.busy = threading.Lock()
-        if not session.busy.acquire(blocking=False):
-            raise ConsoleError(HTTPStatus.CONFLICT, "still answering your last message")
-        try:
-            settings = LLMSettings.from_env(
-                effort=os.environ.get("CONSOLE_AGENT_EFFORT") or "medium"
-            )
-            agent = IntakeAgent(self, settings, self.llm_client)
-            result = agent.turn(session, text, actor)
-        except LLMError as exc:
-            raise ConsoleError(HTTPStatus.BAD_GATEWAY, f"the agent is unavailable: {exc}") from exc
-        finally:
-            session.busy.release()
-        return {
-            "mode": "agent",
-            "model": settings.model,
-            "session_id": session.id,
-            "text": result.text,
-            "cards": result.cards,
-            "tools_used": result.tools_used,
-        }
+            saved = self.conv_store.append(sid, who.login, redact_text(text), reply, title)
+        return {**reply, "session_id": sid, "title": saved["title"]}
 
     def focus(self, run_id: str) -> dict[str, Any]:
         d = self._dir(run_id)
@@ -728,6 +764,10 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                             "spec_versions": SPEC_VERSIONS,
                         }
                     )
+                elif parts == ["api", "chats"]:
+                    self._json(console.conversations())
+                elif len(parts) == 3 and parts[:2] == ["api", "chats"]:
+                    self._json(console.conversation(parts[2]))
                 elif parts == ["api", "runs"]:
                     self._json(console.runs())
                 elif len(parts) == 3 and parts[:2] == ["api", "runs"]:

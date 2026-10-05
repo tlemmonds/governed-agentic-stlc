@@ -162,6 +162,11 @@ This prints:
 stlc console                 # http://127.0.0.1:8765/  (add --allow-live for live runs)
 ```
 
+The layout follows Gemini: a collapsible sidebar with **New chat**, **Search chats**, **Runs** and
+**Recents** (your saved conversations, reopened as they were), and you at the bottom with a
+settings menu holding **Architecture**. Conversations are saved per signed-in user under
+`runs/_console/conversations/`; nobody else can list or open them (D23).
+
 It opens on **"What would you like to test today?"**. Type something like *"I would like to test
 user story 169"*, and the console:
 
@@ -257,7 +262,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D22) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D23) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 
