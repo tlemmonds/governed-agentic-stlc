@@ -172,12 +172,16 @@ user story 169"*, and the console:
    criterion links to, with expected values, tier and latest result (labelled with that run's bug
    preset). Links come from BRD IDs named in the story, or from `config/story_links.yaml` for
    stories that don't name them (story 169 today). Nothing creates test cases;
-3. offers **Test this story**: a governed run that puts that story's requirements and findings first.
+3. lists the **TestMu AI Test Manager** cases the story cites (`TC-#####`), read from the
+   "EverDemo Lending" project with the `LT_USERNAME`/`LT_ACCESS_KEY` the live tier already uses:
+   status, automation status, folder, tags, description, preconditions and a link. Read-only, and
+   shown alongside the pipeline's scenarios; they never decide the verdict (D22);
+4. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
 With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with **GATE**, the intake agent (Claude Opus 5.5).
 Ask it things like *"what does story 169 cover and did it pass last time?"* or *"what should I run
-to check the cash-advance fee?"*. It can only read: Azure DevOps stories, BRD requirements and
-past runs. It acts through one tool, *propose a run*, which renders as a card that you start
+to check the cash-advance fee?"*. It can only read: Azure DevOps stories, Test Manager cases,
+BRD requirements and past runs. It acts through one tool, *propose a run*, which renders as a card that you start
 yourself. It cannot start runs, answer checkpoints, sign or override verdicts, or change rules or
 AUT flags. Each conversation has its own hash-chained audit log under `runs/_console/`. Without
 a key, the box falls back to a pattern match on story numbers. Person fields (assigned to, created by) are never
@@ -253,7 +257,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D21) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D22) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 

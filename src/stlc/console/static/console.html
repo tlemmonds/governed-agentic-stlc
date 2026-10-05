@@ -116,6 +116,7 @@ overflow-x:auto;margin:6px 0 10px}.md pre code{background:none;padding:0;font-si
 .crit{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:14px 0}
 .crit p{margin:4px 0}
 table.tc td.mono{font-size:12px}
+table.tc td:first-child{white-space:nowrap}
 .story h3{font-size:16px;margin:20px 0 8px}
 .story-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:14px;color:var(--muted)}
 .story-meta .sep{opacity:.5}
@@ -432,6 +433,29 @@ function storyBody(s) {
         el("dd", {}, it.text, it.refs.length ? el("div", {}, it.refs.map(r => chip(r, "ref"))) : "")])) : ""])];
 }
 
+function tmSection(tm) {
+  if (!tm || (tm.available && !tm.cases.length && !(tm.missing || []).length)) return "";
+  if (!tm.available) return [el("h3", {}, "In TestMu Test Manager"),
+    el("p", {class: "err"}, `Couldn't read Test Manager for ${tm.ids.join(", ")}: ${tm.error}`)];
+  const live = tm.cases.filter(c => c.status === "Live").length;
+  return [
+    el("h3", {}, `In TestMu Test Manager (${tm.cases.length})`),
+    el("p", {class: "muted"}, `The cases this story cites, read from the '${tm.project}' project: the team's manual and Kane-authored tests. ` +
+      `${live} of ${tm.cases.length} are Live. They sit alongside the pipeline's own scenarios and never decide the verdict.`),
+    el("div", {class: "scroll"}, el("table", {class: "tc"},
+      el("thead", {}, el("tr", {}, ["test case", "title", "status", "automation", "folder · tags"].map(h => el("th", {}, h)))),
+      el("tbody", {}, tm.cases.map(c => el("tr", {},
+        el("td", {}, c.url ? el("a", {href: c.url, target: "_blank", rel: "noopener noreferrer"}, el("b", {}, c.id)) : el("b", {}, c.id)),
+        el("td", {}, c.title,
+          c.description || c.preconditions ? el("details", {}, el("summary", {class: "muted"}, "details"),
+            c.description ? el("p", {}, c.description) : "",
+            c.preconditions ? el("p", {class: "muted"}, el("b", {}, "Preconditions: "), c.preconditions) : "") : ""),
+        el("td", {}, chip(c.status, c.status === "Live" ? "PASS" : "plain")),
+        el("td", {}, c.automation_status),
+        el("td", {}, c.folder ? el("div", {}, c.folder) : "", c.tags.map(t => chip(t, "ref")))))))),
+    (tm.missing || []).length ? el("p", {class: "err"}, `Not found in '${tm.project}': ${tm.missing.join(", ")}`) : ""];
+}
+
 function storyCard(res, cfg, withStart = true) {
   const s = res.story;
   const opts = runOptions(cfg);
@@ -441,6 +465,7 @@ function storyCard(res, cfg, withStart = true) {
     storyMeta(s),
     el("h2", {class: "story-title"}, s.title || "(untitled)"),
     storyBody(s),
+    tmSection(res.test_manager),
     res.test_cases && res.test_cases.available ? testCasesSection(res.test_cases, s)
       : (s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
         s.acceptance_criteria.map((a, i) => el("div", {class: "crit"},
@@ -785,7 +810,7 @@ function archDiagram() {
     archBox(20, 30, 210, 100, "hum", "QA engineer", ["opens GATE from VS Code", "signed in through SSO"]),
     archBox(290, 30, 250, 100, "det", "GATE console", ["stories, test cases, runs", "checkpoint answers"]),
     archBox(610, 30, 250, 100, "llm", "Intake agent (Claude)", ["read tools + propose_run", "cannot start, answer, sign"]),
-    archBox(930, 30, 250, 100, "ext", "Azure DevOps", ["user stories, read-only", "PAT in a header, no PII"]),
+    archBox(930, 30, 250, 100, "ext", "ADO · Test Manager", ["user stories + TestMu test", "cases, read-only, no PII"]),
     arrow([[230, 80], [288, 80]]), label(259, 72, "uses"),
     arrow([[540, 80], [608, 80]], {both: true}), label(574, 72, "chat"),
     arrow([[860, 80], [928, 80]]), label(894, 72, "reads"),
@@ -831,7 +856,7 @@ function architecturePage() {
     ["Fail closed", "Missing evidence is never a pass, and an unlisted gate trigger counts as hard. With nobody signed in, GATE is read-only."],
     ["Everything is on the record", "Each run and each chat session has an append-only, hash-chained audit log (stlc audit verify)."],
     ["The AUT is never modified", "Only the demo controller (demo/) touches the bug-control API, under a lock, and it refuses flags it didn't set."],
-    ["No secrets or real PII", "Secrets come from .env, which is gitignored. Credentials go in headers, never URLs, and logs are redacted. Data is synthetic, and ADO person fields are dropped."],
+    ["No secrets or real PII", "Secrets come from .env, which is gitignored. Credentials go in headers, never URLs, and logs are redacted. Data is synthetic, and person fields from ADO and Test Manager are dropped."],
   ];
   app.replaceChildren(
     el("section", {class: "card"},

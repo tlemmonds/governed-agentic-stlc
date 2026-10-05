@@ -48,6 +48,7 @@ from stlc.stories.ado import (
     parse_request,
 )
 from stlc.stories.links import apply_links, load_links
+from stlc.stories.testmanager import TestManager, TestManagerError, tc_ids
 
 STATIC = Path(__file__).parent / "static"
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
@@ -112,6 +113,7 @@ class Console:
         agent_enabled: bool | None = None,  # default: on when a key is configured
         story_links: dict[int, dict] | None = None,  # default: config/story_links.yaml
         identity: IdentityProvider | None = None,  # default: demo SSO from .env
+        test_manager: Any = None,  # a TestManager-like source; from .env on first use
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -133,6 +135,7 @@ class Console:
         )
         self.chats: dict[str, Any] = {}
         self.identity = identity if identity is not None else DemoSso.from_env()
+        self._tm = test_manager
 
     # --- reading -------------------------------------------------------------------------
 
@@ -342,9 +345,49 @@ class Console:
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
             "test_cases": self.test_cases(story, latest),
+            "test_manager": self.test_manager_cases(
+                tc_ids(" ".join([story.description, *story.acceptance_criteria]))
+            ),
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
             "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
+        }
+
+    def _test_manager(self) -> Any:
+        if self._tm is None:
+            self._tm = TestManager.from_env()
+        return self._tm
+
+    def test_manager_cases(self, ids: list[str]) -> dict[str, Any]:
+        """The TestMu Test Manager cases a story cites (TC-#####). Read-only, and never fatal:
+        if Test Manager is unreachable the story still shows, with the reason."""
+        if not ids:
+            return {"available": True, "project": None, "cases": [], "missing": []}
+        try:
+            tm = self._test_manager()
+            found, missing = tm.find(ids)
+        except TestManagerError as exc:
+            return {"available": False, "error": str(exc), "ids": ids}
+        return {
+            "available": True,
+            "project": tm.project,
+            "cases": [c.model_dump() for c in found],
+            "missing": missing,
+        }
+
+    def test_manager_lookup(self, ids: list[str], query: str | None) -> dict[str, Any]:
+        """For the intake agent: named cases in full, and/or a keyword search of titles/tags."""
+        tm = self._test_manager()
+        found, missing = tm.find([i.strip().upper() for i in ids][:30]) if ids else ([], [])
+        hits = tm.search(query) if query else []
+        return {
+            "project": tm.project,
+            "cases": [c.model_dump() for c in found],
+            "not_found": missing,
+            "search": [
+                c.model_dump(include={"id", "title", "status", "automation_status", "tags"})
+                for c in hits
+            ],
         }
 
     def test_cases(self, story: Story, latest: tuple[str, dict] | None) -> dict[str, Any]:

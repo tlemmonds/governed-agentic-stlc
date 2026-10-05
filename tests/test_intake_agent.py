@@ -101,6 +101,7 @@ def test_the_agent_can_only_read_and_propose():
         "search_requirements",
         "list_runs",
         "get_run_summary",
+        "get_test_manager_cases",  # read-only (D22)
         "propose_run",
     } == TOOL_NAMES
     for t in TOOLS:
