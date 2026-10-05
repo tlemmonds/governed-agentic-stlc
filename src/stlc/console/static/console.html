@@ -716,9 +716,9 @@ async function home(chatId) {
     el("h1", {class: "prompt"}, `What would you like to test today${first}?`),
     el("div", {class: "dock"},
       el("div", {class: "composer"}, box, send),
-      el("p", {class: "muted hint"}, cfg.agent
-        ? "GATE (Claude) reads Azure DevOps stories, BRD requirements and past runs, and can propose a run. You start runs and sign verdicts."
-        : "GATE is in pattern mode: name a story or work item, e.g. \"I would like to test user story 169\". Add ANTHROPIC_API_KEY to .env to turn on the chat.")),
+      // no line under the prompt when the chat is on; pattern mode still says how to use it
+      cfg.agent ? "" : el("p", {class: "muted hint"},
+        "GATE is in pattern mode: name a story or work item, e.g. \"I would like to test user story 169\". Add ANTHROPIC_API_KEY to .env to turn on the chat.")),
     thread);
   app.replaceChildren(hero);
   if (chatId) {  // reopen a saved conversation as it was
