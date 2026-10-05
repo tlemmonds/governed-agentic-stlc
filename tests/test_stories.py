@@ -154,3 +154,35 @@ def test_repo_links_file_only_names_known_brd_ids():
     for entry in load_links().values():
         for ids in entry["criteria"].values():
             assert set(ids) <= known
+
+
+def test_layout_reads_statement_sections_and_labelled_criteria():
+    from stlc.stories.ado import html_text, layout
+
+    desc = (
+        "As a borrower, I want to draw an advance so that I can pay a bill."
+        "<h3>Coverage</h3><ul><li><b>Minimum ($10)</b> — TC-1 blocked below</li>"
+        "<li>Fee model — newBalance = prior × 1.10</li></ul>"
+    )
+    crit = (
+        "<ul><li><b>Ceiling</b> — over available credit is rejected. [Svc-A: x, Svc-B] </li>"
+        "<li>No label here</li></ul>"
+    )
+    out = layout(desc, crit)
+    assert out.statement == {
+        "as_a": "borrower",
+        "i_want": "draw an advance",
+        "so_that": "I can pay a bill",
+    }
+    sec = out.sections[0]
+    assert sec.heading == "Coverage"
+    assert [(i.label, i.text) for i in sec.items] == [
+        ("Minimum ($10)", "TC-1 blocked below"),
+        ("Fee model", "newBalance = prior × 1.10"),
+    ]
+    assert [(c.label, c.text, c.refs) for c in out.criteria] == [
+        ("Ceiling", "over available credit is rejected.", ["Svc-A: x", "Svc-B"]),
+        ("", "No label here", []),
+    ]
+    assert "bill.\nCoverage" in html_text(desc)  # text running into a heading still breaks
+    assert layout("<div>Just a note.</div>", None).overview == ["Just a note."]

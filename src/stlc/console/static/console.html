@@ -97,7 +97,26 @@ border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
 .crit{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:14px 0}
 .crit p{margin:4px 0}
 table.tc td.mono{font-size:12px}
-.story h3{font-size:16px;margin:16px 0 6px}
+.story h3{font-size:16px;margin:20px 0 8px}
+.story-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:14px;color:var(--muted)}
+.story-meta .sep{opacity:.5}
+.story-meta .tags{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.statement{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:6px 0 4px;
+padding:12px 16px;background:var(--bg);border-left:4px solid var(--ed-brand);border-radius:6px}
+.statement dt,.items dt{font-weight:700}
+.statement dt{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding-top:3px}
+.statement dd,.items dd{margin:0}
+.items{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:8px 18px;margin:6px 0}
+.items dd .chip{margin:4px 4px 0 0}
+.chip.ref{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:transparent;
+border:1px solid var(--line);color:var(--muted)}
+.ac-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;margin:4px 0}
+.ac-num{font-size:12px;font-weight:800;letter-spacing:.06em;color:var(--panel);background:var(--ed-brand);
+border-radius:5px;padding:1px 7px}
+.ac-label{font-weight:700}
+.links{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.links .muted{font-size:13px}
+@media (max-width:640px){.statement,.items{grid-template-columns:1fr}.statement dt{padding-top:0}}
 .card.inset{background:var(--bg);margin-top:16px}
 .focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
@@ -130,7 +149,7 @@ function el(tag, attrs, ...kids) {
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids.flat()) {
+  for (const k of kids.flat(Infinity)) {
     if (k === null || k === undefined || k === false) continue;
     n.append(k instanceof Node ? k : document.createTextNode(String(k)));
   }
@@ -228,15 +247,56 @@ function testCasesSection(tc, s) {
   out.push(el("p", {class: "muted"},
     `Existing scenarios, matched through the BRD requirements each criterion links to (links from ${(tc.link_source || []).join(" + ") || "the story"}). ` +
     `Latest results from ${tc.run_id}` + (tc.aut_bug_preset && tc.aut_bug_preset !== "none" ? `, a '${tc.aut_bug_preset}' demo run with defects deliberately injected.` : ".")));
+  const items = (s.layout && s.layout.criteria) || [];
   for (const g of tc.criteria) {
+    const it = items[g.index - 1];
     out.push(el("div", {class: "crit"},
-      el("p", {}, el("b", {}, `AC${g.index}`), " ", g.text),
-      g.requirements.length ? el("p", {}, g.requirements.map(r => chip(r, "plain"))) : el("p", {class: "err"}, "Not linked to a BRD requirement."),
+      criterionHead(g.index, it, g.text),
+      g.requirements.length ? el("div", {class: "links"}, el("span", {class: "muted"}, "BRD"), g.requirements.map(r => chip(r, "plain")))
+        : el("p", {class: "err"}, "Not linked to a BRD requirement."),
       g.test_cases.length ? testCaseTable(g.test_cases) : (g.requirements.length ? el("p", {class: "muted"}, "No scenario in the repo covers these requirements.") : "")));
   }
   if (tc.other) out.push(el("div", {class: "crit"}, el("p", {}, el("b", {}, "Also linked to the story"), " ", tc.other.requirements.join(", ")),
     tc.other.test_cases.length ? testCaseTable(tc.other.test_cases) : ""));
   return out;
+}
+
+function criterionHead(n, it, fallback) {
+  return el("div", {},
+    el("div", {class: "ac-head"}, el("span", {class: "ac-num"}, `AC${n}`),
+      it && it.label ? el("span", {class: "ac-label"}, it.label) : "",
+      el("span", {}, it ? it.text : fallback)),
+    it && it.refs.length ? el("div", {class: "links"}, it.refs.map(r => chip(r, "ref"))) : "");
+}
+
+function storyMeta(s) {
+  const sprint = (s.iteration || "").split("\\").pop();
+  const bits = [el("b", {}, `${s.type || "Work item"} ${s.id}`), s.state ? chip(s.state, "plain") : "",
+    sprint && sprint !== s.area ? el("span", {}, sprint) : "", s.area ? el("span", {}, s.area) : "",
+    s.url ? el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, "Open in Azure DevOps ↗") : ""]
+    .filter(Boolean);
+  const row = [];
+  bits.forEach((b, i) => { if (i) row.push(el("span", {class: "sep"}, "·")); row.push(b); });
+  return el("div", {class: "story-meta"}, row,
+    s.tags.length ? el("span", {class: "tags"}, s.tags.map(t => chip(t, "plain"))) : "");
+}
+
+function storyBody(s) {
+  const L = s.layout || {};
+  const st = L.statement;
+  if (!st && !(L.sections || []).length) return s.description ? el("div", {class: "story-text"}, s.description) : "";
+  return [
+    st ? el("dl", {class: "statement"},
+      el("dt", {}, "As a"), el("dd", {}, st.as_a),
+      el("dt", {}, "I want"), el("dd", {}, st.i_want),
+      st.so_that ? [el("dt", {}, "So that"), el("dd", {}, st.so_that)] : "") : "",
+    (L.overview || []).map(t => el("p", {}, t)),
+    (L.sections || []).map(sec => [
+      sec.heading ? el("h3", {}, sec.heading) : "",
+      sec.paragraphs.map(t => el("p", {}, t)),
+      sec.items.length ? el("dl", {class: "items"}, sec.items.map(it => [
+        el("dt", {}, it.label || "•"),
+        el("dd", {}, it.text, it.refs.length ? el("div", {}, it.refs.map(r => chip(r, "ref"))) : "")])) : ""])];
 }
 
 function storyCard(res, cfg, withStart = true) {
@@ -245,14 +305,13 @@ function storyCard(res, cfg, withStart = true) {
   const [btn, msg] = startButton(`Test story ${s.id}`, opts, {story_id: s.id});
   const reqs = res.requirements || [];
   return el("div", {class: "story"},
-    el("p", {class: "muted"}, `${s.type || "Work item"} ${s.id}`, " ", s.state ? chip(s.state, "plain") : "",
-      s.url ? [" · ", el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, "Open in Azure DevOps")] : ""),
+    storyMeta(s),
     el("h2", {class: "story-title"}, s.title || "(untitled)"),
-    s.description ? el("div", {class: "story-text"}, s.description) : "",
+    storyBody(s),
     res.test_cases && res.test_cases.available ? testCasesSection(res.test_cases, s)
       : (s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
-        el("ul", {}, s.acceptance_criteria.map(a => el("li", {}, a)))] : ""),
-    s.tags.length ? el("p", {}, s.tags.map(t => chip(t, "plain"))) : "",
+        s.acceptance_criteria.map((a, i) => el("div", {class: "crit"},
+          criterionHead(i + 1, ((s.layout || {}).criteria || [])[i], a)))] : ""),
     el("h3", {}, "Linked BRD requirements"),
     reqs.length ? [el("details", {}, el("summary", {}, `${reqs.length} requirement(s) and their status`), requirementTable(reqs)),
       el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]

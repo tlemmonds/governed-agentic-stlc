@@ -188,6 +188,8 @@ class IntakeAgent:
         if name == "get_user_story":
             res = ctx.ask_story(int(args["work_item_id"]))
             cards.append({"type": "story", **res})
+            if isinstance(res.get("story"), dict):  # the display layout only repeats the text
+                res = {**res, "story": {k: v for k, v in res["story"].items() if k != "layout"}}
             return res
         if name == "get_requirements":
             ids = [str(i).upper().strip() for i in args.get("ids", [])][:30]
