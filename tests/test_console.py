@@ -97,7 +97,7 @@ def _at(kind: str):
 def test_a_run_is_answered_and_signed_in_the_browser(tmp_path):
     c = Client(_console(tmp_path))
     try:
-        assert b"STLC Console" in c.get("/")
+        assert b"GATE" in c.get("/") and b"EverDemo" in c.get("/")
         status, body = c.post("/api/runs", {"bugs": "none", "mode": "replay"})
         assert status == 201
         rid = body["run_id"]

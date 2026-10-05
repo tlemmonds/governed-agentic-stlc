@@ -174,7 +174,7 @@ user story 169"*, and the console:
    stories that don't name them (story 169 today). Nothing creates test cases;
 3. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
-With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with the **intake agent** (Claude Opus 5.5).
+With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with **GATE**, the intake agent (Claude Opus 5.5).
 Ask it things like *"what does story 169 cover and did it pass last time?"* or *"what should I run
 to check the cash-advance fee?"*. It can only read: Azure DevOps stories, BRD requirements and
 past runs. It acts through one tool, *propose a run*, which renders as a card that you start

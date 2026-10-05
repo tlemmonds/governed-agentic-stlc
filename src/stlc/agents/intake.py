@@ -25,8 +25,8 @@ TASK = "intake_chat"
 MAX_TOOL_ROUNDS = 8
 MAX_RESULT_CHARS = 20_000
 
-SYSTEM = """You are the intake agent for a governed software-test pipeline that tests \
-EverDemo Lending, a fictional consumer lender. You help a test lead decide what to test: you \
+SYSTEM = """You are GATE, the intake agent for a governed software-test pipeline that \
+tests EverDemo Lending, a fictional consumer lender. You help a test lead decide what to test: you \
 look up user stories in Azure DevOps, the BRD requirements they map to, and the results of \
 earlier runs, and you can propose a governed run.
 

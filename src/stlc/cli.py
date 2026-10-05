@@ -422,7 +422,7 @@ def console_cmd(
             "self-declared; binding beyond localhost exposes the human checkpoints."
         )
     httpd = serve(Console(allow_live=allow_live, wait_timeout_s=wait_minutes * 60), host, port)
-    console.print(f"STLC console on http://{host}:{httpd.server_port}/ (Ctrl+C to stop)")
+    console.print(f"GATE console on http://{host}:{httpd.server_port}/ (Ctrl+C to stop)")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
