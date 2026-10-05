@@ -93,28 +93,50 @@ class HumanDecision(BaseModel):
     applies: dict[str, str] = Field(default_factory=dict)  # rule constant overrides
 
 
+class Attestation(BaseModel):
+    """A named human's statement that a requirement no test can observe holds (D8)."""
+
+    requirement: str
+    statement: str
+    attested_by: str
+    attested_at: str
+    source: str  # "hitl_2b run <id>", "owner decision D14", ...
+
+
 class DecisionStore:
-    """Human decisions reused across runs (decision D6). YAML, human-readable, append/replace."""
+    """Human decisions and attestations reused across runs (D6, D14). YAML, human-readable."""
 
     def __init__(self, path: Path = DECISIONS_PATH):
         self.path = Path(path)
 
-    def _load(self) -> dict[str, dict]:
+    def _doc(self) -> dict[str, dict]:
         if not self.path.exists():
             return {}
-        return (yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}).get("decisions", {})
+        return yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+
+    def _save(self, doc: dict[str, dict]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        header = "# Human decisions reused across runs (docs/DECISIONS.md D6). Edit only by hand.\n"
+        body = yaml.safe_dump(doc, sort_keys=True, allow_unicode=True)
+        self.path.write_text(header + body, encoding="utf-8")
 
     def get(self, question_id: str) -> HumanDecision | None:
-        raw = self._load().get(question_id)
+        raw = self._doc().get("decisions", {}).get(question_id)
         return HumanDecision(question_id=question_id, **raw) if raw else None
 
     def put(self, d: HumanDecision) -> None:
-        data = self._load()
-        data[d.question_id] = d.model_dump(exclude={"question_id"})
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        header = "# Human decisions reused across runs (docs/DECISIONS.md D6). Edit only by hand.\n"
-        body = yaml.safe_dump({"decisions": data}, sort_keys=True, allow_unicode=True)
-        self.path.write_text(header + body, encoding="utf-8")
+        doc = self._doc()
+        doc.setdefault("decisions", {})[d.question_id] = d.model_dump(exclude={"question_id"})
+        self._save(doc)
+
+    def attestations(self) -> dict[str, Attestation]:
+        raw = self._doc().get("attestations", {}) or {}
+        return {rid: Attestation(requirement=rid, **a) for rid, a in raw.items()}
+
+    def put_attestation(self, a: Attestation) -> None:
+        doc = self._doc()
+        doc.setdefault("attestations", {})[a.requirement] = a.model_dump(exclude={"requirement"})
+        self._save(doc)
 
 
 # --- Review (HITL-2a) and sign-off (HITL-2b) -------------------------------------------------

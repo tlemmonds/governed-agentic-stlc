@@ -1,5 +1,5 @@
 """The recorded live evidence (fixtures/replay/<preset>/) replays offline to the outcome it
-was recorded with. Phase 4: reconciliation only; the gate is provisional until Phase 5."""
+was recorded with (reconciliation level; the gated outcomes are in test_demo_outcomes.py)."""
 
 from __future__ import annotations
 

@@ -124,6 +124,7 @@ class ScopeGroup(BaseModel):
 
 class Scope(BaseModel):
     out_of_scope: dict[str, ScopeGroup] = Field(default_factory=dict)
+    attestation: dict[str, str] = Field(default_factory=dict)  # requirement -> why (D8)
 
     def reason_for(self, req_id: str) -> str | None:
         """Out-of-scope reason for a requirement ID, or None if it is in scope."""

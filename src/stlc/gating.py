@@ -1,19 +1,24 @@
-"""Confidence gating. Phase 3 ships config loading and a PROVISIONAL fail-closed gate only.
+"""Confidence gating: deterministic, config-driven, dimension by dimension (spec §9).
 
-The provisional gate can return RED or YELLOW, never GREEN: a release verdict needs the full
-per-dimension gate (Phase 5).
+Nothing is blended into one score. Each dimension raises named triggers; ``gating.yaml``
+says which triggers are hard blockers (RED) and which are soft thresholds (YELLOW). A trigger
+the config does not list is treated as a hard blocker (fail closed). GREEN only when no
+dimension raises anything.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
 
 from stlc.config import config_dir
-from stlc.execution.reconcile import Reconciliation
+from stlc.findings import Finding
+from stlc.generation_checks import CheckReport
+from stlc.hitl import AUTO_ACTOR
+from stlc.rtm import Rtm
 
 Verdict = Literal["GREEN", "YELLOW", "RED"]
 
@@ -34,40 +39,234 @@ def target_strength(requirements: tuple[str, ...] | list[str], gating: dict) -> 
     return int(cov["standard"]["t"])
 
 
+class Dimension(BaseModel):
+    name: str
+    status: Literal["pass", "soft", "hard"] = "pass"
+    triggers: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
 class GateResult(BaseModel):
     verdict: Verdict
-    provisional: bool
+    provisional: bool = False
     hard_blockers: list[str] = Field(default_factory=list)
     soft: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
+    dimensions: list[Dimension] = Field(default_factory=list)
+    human_signed_inputs: bool = False  # HITL-2a approved by a named human
+    attestation_required: list[str] = Field(default_factory=list)
+    spec_issues: list[str] = Field(default_factory=list)  # finding ids routed to a human
 
 
-def provisional_gate(recs: list[Reconciliation], human_reviewed: bool) -> GateResult:
-    """RED on any mismatch, missing evidence or missing human approval; otherwise YELLOW."""
-    hard, reasons = [], []
-    mism = [r.scenario_id for r in recs if r.status == "MISMATCH"]
-    miss = [r.scenario_id for r in recs if r.status == "MISSING_EVIDENCE"]
-    und = [r.scenario_id for r in recs if r.status == "UNDETERMINED"]
-    if mism:
-        hard.append("oracle_mismatch_unclassified")
-        reasons.append(f"{len(mism)} scenario(s) disagree with the oracle: {', '.join(mism[:10])}")
-    if miss:
-        hard.append("requirement_without_evidence")
-        reasons.append(f"{len(miss)} scenario(s) have missing evidence: {', '.join(miss[:10])}")
-    if not human_reviewed:
-        hard.append("human_approval_missing_or_bypassed")
-        reasons.append("test set was not approved by a named human (auto-approve)")
-    soft = []
-    if und:
-        soft.append("spec_undetermined")
-        reasons.append(
-            f"{len(und)} scenario(s) have no spec-determined expectation: {', '.join(und)}"
+def _ids(findings: list[Finding], cls: str) -> list[Finding]:
+    return [f for f in findings if f.classification == cls]
+
+
+def _list(items: list[str], n: int = 8) -> str:
+    return ", ".join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
+
+
+def evaluate(
+    rtm: Rtm,
+    findings: list[Finding],
+    coverage: dict[str, dict[str, Any]],
+    review: dict[str, Any] | None,
+    check_reports: list[CheckReport],
+    executed: int,
+    gating: dict,
+) -> GateResult:
+    dims = gating["dimensions"]
+    out: list[Dimension] = []
+
+    # requirement_coverage -------------------------------------------------------------
+    d = Dimension(name="requirement_coverage")
+    in_scope = [
+        r for r in rtm.rows if r.in_scope and r.status not in ("ATTESTED", "ATTESTATION_PENDING")
+    ]
+    covered = [r for r in in_scope if r.status in ("COVERED", "UNREACHABLE_BY_DESIGN")]
+    ratio = len(covered) / max(len(in_scope), 1)
+    d.metrics = {
+        "in_scope": len(in_scope),
+        "covered": len(covered),
+        "ratio": round(ratio, 4),
+        "out_of_scope": sum(not r.in_scope for r in rtm.rows),
+    }
+    if ratio < float(dims["requirement_coverage"]["hard_min"]):
+        d.triggers.append("requirement_without_evidence")
+        d.reasons.append(
+            f"{len(rtm.orphan_requirements)} in-scope requirement(s) have no evidence: "
+            + _list(rtm.orphan_requirements)
         )
-    reasons.append("provisional gate: per-dimension confidence gating is not built yet (Phase 5)")
+    if rtm.orphan_scenarios:
+        d.triggers.append("orphan_scenario")
+        d.reasons.append(
+            f"scenario(s) linked to no in-scope requirement: {_list(rtm.orphan_scenarios)}"
+        )
+    out.append(d)
+
+    # attestation (D8) -----------------------------------------------------------------
+    d = Dimension(name="attestation")
+    pending = [r.requirement for r in rtm.rows if r.status == "ATTESTATION_PENDING"]
+    d.metrics = {
+        "attested": [r.requirement for r in rtm.rows if r.status == "ATTESTED"],
+        "pending": pending,
+    }
+    if pending:
+        d.triggers.append("attestation_pending")
+        d.reasons.append(
+            f"residual risk: {_list(pending)} can only be confirmed by a named human "
+            "attestation (D8)"
+        )
+    out.append(d)
+
+    # combinatorial_coverage ------------------------------------------------------------
+    d = Dimension(name="combinatorial_coverage")
+    cov_cfg = dims["combinatorial_coverage"]
+    targets = {f"t{c['t']}": float(c["min"]) for c in (cov_cfg["standard"], cov_cfg["critical"])}
+    for key, v in sorted(coverage.items()):
+        rep = v.get("approved", v["after"])
+        got = rep["covered"] / max(rep["total"], 1)
+        d.metrics[key] = round(got, 4)
+        need = targets.get(key)
+        if need is not None and got < need:
+            d.triggers.append("combinatorial_below_target")
+            d.reasons.append(f"{key} coverage {got:.2%} is below the {need:.0%} target")
+    out.append(d)
+
+    # execution_evidence ----------------------------------------------------------------
+    d = Dimension(name="execution_evidence")
+    defects = _ids(findings, "PRODUCT_DEFECT")
+    missing = _ids(findings, "MISSING_EVIDENCE")
+    gaps = _ids(findings, "EVIDENCE_GAP")
+    d.metrics = {"product_defects": len(defects), "missing": len(missing), "gaps": len(gaps)}
+    if defects:
+        d.triggers.append("oracle_mismatch_classified_PRODUCT_DEFECT")
+        d.reasons.append(
+            f"{len(defects)} product defect(s) against the oracle, on requirement(s) "
+            + _list(sorted({r for f in defects for r in f.requirements}))
+            + ": "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in defects[:4])
+        )
+    if missing:
+        d.triggers.append("execution_evidence_missing")
+        d.reasons.append(
+            f"{len(missing)} expected observation(s) missing (never a pass): "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in missing[:4])
+        )
+    if gaps:
+        d.triggers.append("evidence_gap_covered")
+        d.reasons.append(
+            "UI evidence gap, covered by the API tier (D13): "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in gaps)
+        )
+    out.append(d)
+
+    # spec ------------------------------------------------------------------------------
+    d = Dimension(name="spec")
+    disc = _ids(findings, "SPEC_OR_ORACLE_DISCREPANCY")
+    und = _ids(findings, "UNDETERMINED")
+    if disc:
+        d.triggers.append("spec_or_oracle_discrepancy")
+        d.reasons.append(
+            "spec criterion disagrees with the oracle (a human decides; no defect filed): "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in disc)
+        )
+    if und:
+        d.triggers.append("spec_undetermined")
+        d.reasons.append(
+            f"{len(und)} scenario(s) have no spec-determined expectation: "
+            + _list([f.scenario_id for f in und])
+        )
+    out.append(d)
+
+    # stability -------------------------------------------------------------------------
+    d = Dimension(name="stability")
+    flaky = _ids(findings, "FLAKY")
+    persistent = [f for f in flaky if f.source]
+    intermittent = sorted({f.scenario_id for f in flaky if not f.source})
+    rate = len(intermittent) / max(executed, 1)
+    d.metrics = {"flaky_rate": round(rate, 4), "persistent": len(persistent)}
+    if rate > float(dims["stability"]["max_flaky_rate"]):
+        d.triggers.append("flaky_above_threshold")
+        d.reasons.append(
+            f"stability: flaky rate {rate:.1%} is above "
+            f"{float(dims['stability']['max_flaky_rate']):.0%}: {_list(intermittent)}"
+        )
+    if persistent:
+        d.triggers.append("persistent_browser_failure")
+        d.reasons.append("; ".join(f"{f.scenario_id} {f.reason}" for f in persistent))
+    out.append(d)
+
+    # tool_agreement (Kane AND Playwright must agree, D2) ---------------------------------
+    d = Dimension(name="tool_agreement")
+    dis = _ids(findings, "TOOL_DISAGREEMENT")
+    crit = [f for f in dis if f.critical]
+    if crit:
+        d.triggers.append("kane_playwright_disagreement_on_critical")
+        d.reasons.append(
+            "Kane and Playwright disagree on a critical requirement: "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in crit)
+        )
+    if len(dis) > len(crit):
+        d.triggers.append("tool_disagreement")
+        d.reasons.append(
+            "Kane and Playwright disagree: "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in dis if not f.critical)
+        )
+    out.append(d)
+
+    # review ----------------------------------------------------------------------------
+    d = Dimension(name="review")
+    human = bool(review and review.get("human"))
+    if review is None:
+        d.triggers.append("human_approval_missing_or_bypassed")
+        d.reasons.append("the test set has no recorded HITL-2a decision")
+    elif not human and review.get("actor") != AUTO_ACTOR:
+        d.triggers.append("human_approval_missing_or_bypassed")
+        d.reasons.append(f"the test set was approved by a non-human actor {review.get('actor')!r}")
+    elif not human:
+        d.reasons.append(
+            "NOT HUMAN SIGNED: the test set was auto-approved (CI/replay); this verdict can "
+            "never become final"
+        )
+    rate_cases = (review or {}).get("edit_rate_cases") or 0.0
+    d.metrics = {"edit_rate_cases": rate_cases, "human": human}
+    if rate_cases > float(dims["review"]["max_edit_rate_soft"]):
+        d.triggers.append("high_edit_rate")
+        d.reasons.append(
+            f"heavy human rewrite: {rate_cases:.0%} of proposed cases changed at HITL-2a"
+        )
+    out.append(d)
+
+    # generation_checks -----------------------------------------------------------------
+    d = Dimension(name="generation_checks")
+    if dims["generation_checks"]["must_pass"] and not (check_reports and check_reports[-1].passed):
+        d.triggers.append("generation_checks_failed")
+        d.reasons.append("the approved design did not pass the generation checks")
+    out.append(d)
+
+    hard_cfg = set(gating.get("hard_blockers", []))
+    soft_cfg = set(gating.get("soft_thresholds", []))
+    hard, soft, reasons = [], [], []
+    for d in out:
+        for t in d.triggers:
+            if t in soft_cfg and t not in hard_cfg:
+                soft.append(t)
+                d.status = "hard" if d.status == "hard" else "soft"
+            else:
+                hard.append(t)
+                d.status = "hard"
+        reasons += d.reasons
+    if not hard and not soft:
+        reasons.append("every dimension clears its threshold")
     return GateResult(
-        verdict="RED" if hard else "YELLOW",
-        provisional=True,
+        verdict="RED" if hard else ("YELLOW" if soft else "GREEN"),
         hard_blockers=hard,
         soft=soft,
         reasons=reasons,
+        dimensions=out,
+        human_signed_inputs=human,
+        attestation_required=pending,
+        spec_issues=[f.id for f in disc],
     )

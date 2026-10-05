@@ -1,6 +1,8 @@
 # Confidence gating thresholds (kickoff spec §9). Thresholds are config, not code.
-# Phase 3 reads risk_tiers and combinatorial_coverage (to pick the gap-fill strength);
-# the full gate (gating.py) lands in Phase 5.
+# gating.py evaluates each dimension independently. Every trigger it can raise is listed
+# below as a hard blocker (any one => RED) or a soft threshold (=> YELLOW); a trigger not
+# listed here is treated as a hard blocker (fail closed). D13 covers the stability and
+# evidence-gap triggers, D8 the attestation one.
 
 risk_tiers:
   critical: [BR-03, BR-05, BR-07, AC-02, AC-01]
@@ -16,7 +18,19 @@ dimensions:
   generation_checks: {must_pass: true}
 hard_blockers:
   - requirement_without_evidence
+  - orphan_scenario
   - oracle_mismatch_classified_PRODUCT_DEFECT
+  - execution_evidence_missing
   - kane_playwright_disagreement_on_critical
   - human_approval_missing_or_bypassed
-soft_thresholds: [combinatorial_below_target, flaky_above_threshold, high_edit_rate]
+  - generation_checks_failed
+soft_thresholds:
+  - combinatorial_below_target
+  - flaky_above_threshold
+  - persistent_browser_failure
+  - high_edit_rate
+  - evidence_gap_covered
+  - spec_or_oracle_discrepancy
+  - spec_undetermined
+  - attestation_pending
+  - tool_disagreement

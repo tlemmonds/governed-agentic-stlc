@@ -1,7 +1,7 @@
 """Render the self-contained HTML report FROM bundle.json and nothing else.
 
 bundle.json is the single data source shared by the static report and the future web
-console. Phase 3 renders a plain page; Phase 6 adds the full projector-ready layout.
+console. Phases 3-5 render a plain page; Phase 6 adds the full projector-ready layout.
 """
 
 from __future__ import annotations
@@ -51,6 +51,40 @@ def render_html(bundle: dict[str, Any]) -> str:
         {"scenario": r["scenario_id"], "status": r["status"], "missing": ", ".join(r["missing"])}
         for r in bundle.get("reconciliation") or []
     ]
+    dim_rows = [
+        {
+            "dimension": d["name"],
+            "status": d["status"],
+            "triggers": ", ".join(d["triggers"]),
+            "reasons": " ".join(d["reasons"]),
+        }
+        for d in gate.get("dimensions", [])
+    ]
+    finding_rows = [
+        {
+            "id": f["id"],
+            "scenario": f["scenario_id"],
+            "requirements": ", ".join(f["requirements"]),
+            "classification": f["classification"],
+            "reason": f["reason"],
+        }
+        for f in bundle.get("findings") or []
+    ]
+    rtm_rows = [
+        {
+            "requirement": r["requirement"],
+            "status": r["status"],
+            "scenarios": ", ".join(r["scenarios"][:6])
+            + (f" (+{len(r['scenarios']) - 6})" if len(r["scenarios"]) > 6 else ""),
+            "evidence": ", ".join(r["evidence"]),
+            "kane": r["kane"],
+            "api": r["api"],
+            "review": r["review"],
+            "classification": r["classification"],
+            "reason": "; ".join(r["reasons"]),
+        }
+        for r in (bundle.get("rtm") or {}).get("rows", [])
+    ]
     events = bundle.get("audit_excerpt") or []
     parts = [
         "<!doctype html><html lang=en><head><meta charset=utf-8>",
@@ -64,7 +98,9 @@ def render_html(bundle: dict[str, Any]) -> str:
         "td,th{border:1px solid var(--line);padding:4px 8px;text-align:left}",
         ".warn{color:var(--warn)}",
         "</style></head><body>",
-        f"<h1>Verdict: {_e(verdict.get('final') or verdict.get('proposed') or run['status'])}</h1>",
+        f"<h1>Verdict: {_e(verdict.get('final') or verdict.get('proposed') or run['status'])}"
+        + (" (proposed, not final)" if verdict.get("proposed") and not verdict.get("final") else "")
+        + "</h1>",
         banner,
         f"<p>Signed by: {_e(signed)}. Run {_e(run['run_id'])}, status {_e(run['status'])}"
         + (f" ({_e(run.get('halt_reason'))})" if run.get("halt_reason") else "")
@@ -72,6 +108,25 @@ def render_html(bundle: dict[str, Any]) -> str:
         "<h2>Gate</h2><ul>"
         + "".join(f"<li>{_e(r)}</li>" for r in gate.get("reasons", []))
         + "</ul>",
+        "<h2>Gate dimensions</h2>",
+        _table(dim_rows, ["dimension", "status", "triggers", "reasons"]),
+        "<h2>Findings</h2>",
+        _table(finding_rows, ["id", "scenario", "requirements", "classification", "reason"]),
+        "<h2>Requirements traceability matrix</h2>",
+        _table(
+            rtm_rows,
+            [
+                "requirement",
+                "status",
+                "scenarios",
+                "evidence",
+                "kane",
+                "api",
+                "review",
+                "classification",
+                "reason",
+            ],
+        ),
         "<h2>Combinatorial coverage</h2>",
         _table(cov_rows, ["t", "before", "after", "approved", "cases", "uncovered_after"]),
         "<h2>Reconciliation</h2>",

@@ -10,3 +10,13 @@ decisions:
     source: "owner decision D6 (docs/DECISIONS.md)"
     applies:
       PAYMENT_EQUAL_TO_INTEREST: reject
+# Standing attestations (D8, D14): requirements no test can observe from outside the app.
+# Reused and audit-logged on every run that loads this file; the live demo asks at HITL-2b.
+attestations:
+  NFR-04:
+    statement: >-
+      EverDemo stores servicing passwords hashed, never in plaintext; the admin console is
+      unauthenticated and demo-only.
+    attested_by: Todd Lemmonds
+    attested_at: "2026-10-05"
+    source: "owner decision D14 (docs/DECISIONS.md), standing attestation as AUT owner"

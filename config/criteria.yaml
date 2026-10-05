@@ -1,0 +1,16 @@
+# Criterion bindings: which dollar amount stated in a BRD criterion is the expected value of
+# which scenario field. classify_failures compares each bound criterion with the oracle; a
+# disagreement is a SPEC_OR_ORACLE_DISCREPANCY, routed to a human, never a product defect.
+# `amount` indexes the requirement's stated amounts in order of appearance (negative counts
+# from the end). A binding whose amount is no longer stated fails safe as a discrepancy.
+bindings:
+  - {requirement: NEG-38, kind: interest, inputs: {balance: "9499.99"}, field: first_interest, amount: -1}
+  - {requirement: AC-02, kind: cash_advance, inputs: {balance: "9500.00", amount: "500.00"}, field: new_balance, amount: 2}
+  - {requirement: AC-02, kind: cash_advance, inputs: {balance: "9500.00", amount: "500.00"}, field: first_payment, amount: 3}
+  - {requirement: AC-02, kind: cash_advance_double_confirm, inputs: {balance: "9500.00", amount: "500.00"}, field: new_balance, amount: 2}
+  - {requirement: NEG-30, kind: cash_advance, inputs: {amount: "10.05"}, field: fee, amount: 2}
+  - {requirement: NEG-30, kind: cash_advance, inputs: {amount: "10.05"}, field: draw, amount: 3}
+  - {requirement: NEG-26, kind: cash_advance, inputs: {amount: "2272.73"}, field: new_balance, amount: 3}
+  - {requirement: NEG-34, kind: payment, inputs: {amount: "142.43"}, field: principal, amount: 1}
+  - {requirement: NEG-34, kind: payment, inputs: {amount: "142.43"}, field: new_balance, amount: 2}
+  - {requirement: NEG-35, kind: payment, inputs: {amount: "9642.42"}, field: new_balance, amount: 1}

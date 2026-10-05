@@ -101,8 +101,10 @@ def _print_outcome(outcome) -> None:
     console.print(f"run {outcome.run_id}: status [bold]{outcome.status}[/]")
     if outcome.verdict:
         console.print(f"verdict [bold {color}]{outcome.verdict}[/]")
+        if outcome.final_verdict:
+            console.print(f"final verdict {outcome.final_verdict}, signed by a named human")
         if not outcome.human_signed:
-            console.print("[bold red]NOT HUMAN SIGNED[/]")
+            console.print("[bold red]NOT HUMAN SIGNED[/] (the verdict is not final)")
     if outcome.halt_reason:
         console.print(escape(f"reason: {outcome.halt_reason}"))
     if outcome.html:
@@ -265,6 +267,73 @@ def resume_cmd(
     from stlc.runner import resume
 
     _print_outcome(resume(run_id, _gate(auto_approve, True)))
+
+
+def _latest_bundle() -> Path:
+    from stlc.runner import RUNS_ROOT
+
+    bundles = [
+        b
+        for b in RUNS_ROOT.glob("*/bundle.json")
+        if json.loads(b.read_text(encoding="utf-8"))["run"]["status"] == "complete"
+    ]
+    if not bundles:
+        raise typer.BadParameter("no completed run found; pass --run")
+    return max(bundles, key=lambda b: b.stat().st_mtime)
+
+
+@app.command("impact")
+def impact_cmd(
+    change: list[str] = typer.Option(
+        ..., "--change", help="CONSTANT=value, e.g. INCOME_MULTIPLE_CAP=0.60 (repeatable)"
+    ),
+    run_id: str | None = typer.Option(
+        None, "--run", help="run whose scenarios to analyse (default: the latest completed run)"
+    ),
+    out: Path | None = typer.Option(None, "--json", help="also write the report as JSON"),
+    verbose: bool = typer.Option(False, "--verbose", help="list re-materialized inputs"),
+) -> None:
+    """Affected requirements, outcome flips and the incremental re-run set for a rule change."""
+    from stlc.brd import ingest
+    from stlc.config import default_rules
+    from stlc.impact import impact, scenarios_from_bundle
+    from stlc.runner import RUNS_ROOT
+    from stlc.scenarios import ScenarioRegistry
+
+    pairs = dict(c.split("=", 1) for c in change)
+    bundle = RUNS_ROOT / run_id / "bundle.json" if run_id else _latest_bundle()
+    spec_version, overrides, scenarios = scenarios_from_bundle(bundle)
+    rules = default_rules().with_overrides(overrides)  # the run's human decisions (D6)
+    rep = impact(pairs, scenarios, ingest(spec_version), rules, ScenarioRegistry())
+    changes = ", ".join(f"{k} {rep.old_values[k]} -> {v}" for k, v in rep.change.items())
+    console.print(f"[bold]Impact of {changes}[/] on {bundle.parent.name}")
+    console.print(f"Affected requirements: {', '.join(rep.affected_requirements)}")
+    console.print(f"Linked scenarios: {len(rep.linked_scenarios)}")
+    if rep.outcome_changes:
+        t = Table("scenario", "title", "field", "before", "after", title="Expected outcome flips")
+        for c in rep.outcome_changes:
+            t.add_row(c.scenario_id, c.title, c.field, c.before, c.after)
+        console.print(t)
+    if rep.replaced and not verbose:
+        console.print(
+            f"{len(rep.replaced)} boundary case(s) are defined by the constant and are "
+            "re-materialized (new scenarios on the next run): "
+            + ", ".join(r.scenario_id for r in rep.replaced)
+            + " (--verbose for the inputs)"
+        )
+    elif rep.replaced:
+        t = Table("retired", "case", "changed inputs", title="Inputs that change")
+        for r in rep.replaced:
+            new = {k: v for k, v in r.new_inputs.items() if r.old_inputs.get(k) != v}
+            t.add_row(r.scenario_id, json.dumps(r.case), json.dumps(new))
+        console.print(t)
+    console.print(
+        f"Incremental re-run set: {len(rep.rerun)} of {len(scenarios)} scenarios; "
+        + "; ".join(f"{tier}: {', '.join(ids)}" for tier, ids in rep.rerun_tiers.items())
+    )
+    if out:
+        out.write_text(rep.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        console.print(f"wrote {out}")
 
 
 @audit_app.command("verify")

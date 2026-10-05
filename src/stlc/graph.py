@@ -21,18 +21,21 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from stlc.agents import analyse as analyse_agent
+from stlc.agents import classify as classify_agent
 from stlc.agents import design as design_agent
 from stlc.audit import AuditLog, sha256_json
 from stlc.brd import check_rules_against_brd, ingest
 from stlc.brd.requirements import BrdDocument
-from stlc.config import Rules, default_rules
+from stlc.config import Rules, default_rules, load_scope
 from stlc.coverage.engine import CoverageEngine
 from stlc.coverage.model import ParameterModel, load_model
 from stlc.execution.backend import ExecutionBackend
 from stlc.execution.reconcile import reconcile as reconcile_all
-from stlc.gating import load_gating, provisional_gate, target_strength
+from stlc.findings import classify
+from stlc.gating import GateResult, critical_ids, evaluate, load_gating, target_strength
 from stlc.generation_checks import MAX_ATTEMPTS, check_design
 from stlc.hitl import (
+    Attestation,
     DecisionStore,
     HumanDecision,
     QuestionAnswer,
@@ -45,8 +48,10 @@ from stlc.hitl import (
     select_question,
     unified_diff,
 )
-from stlc.llm_gateway import LLMSettings, call_llm
+from stlc.llm_gateway import LLMSettings, call_llm, can_call
 from stlc.report.render import BUNDLE_SCHEMA_VERSION, render_file
+from stlc.rtm import Rtm
+from stlc.rtm import build_rtm as make_rtm
 from stlc.scenarios import ScenarioRegistry, build_scenarios
 from stlc.state import BrdRef, PipelineState, ProposedCase
 
@@ -489,30 +494,130 @@ def reconcile(state: PipelineState, deps: Deps) -> dict:
     return {"reconciliation": recs}
 
 
+def _gating_inputs(state: PipelineState) -> tuple[dict, set[str]]:
+    gating = load_gating()
+    return gating, critical_ids(gating)
+
+
 @node("classify_failures")
 def classify_failures(state: PipelineState, deps: Deps) -> dict:
-    deps.audit.append(
-        "classify_failures", "system", detail={"note": "classification lands in Phase 5"}
+    brd = _brd(state)
+    gating, critical = _gating_inputs(state)
+    findings = classify(
+        state.scenarios,
+        state.reconciliation,
+        state.observations,
+        brd,
+        critical,
+        int(gating["dimensions"]["stability"]["max_retries"]),
     )
-    return {}
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f.classification] = counts.get(f.classification, 0) + 1
+    by_id = {s.id: s for s in state.scenarios}
+    defects = [f for f in findings if f.classification == "PRODUCT_DEFECT"]
+    drafts = {f.id: classify_agent.template_draft(f, by_id[f.scenario_id]) for f in defects}
+    llm_note = "no product defects"
+    if defects:
+        prompt = classify_agent.build_prompt(defects, by_id)
+        schema = classify_agent.DefectDrafts
+        if can_call(classify_agent.TASK, classify_agent.SYSTEM, prompt, schema, deps.llm):
+            result, _ = call_llm(
+                classify_agent.TASK,
+                classify_agent.SYSTEM,
+                prompt,
+                schema,
+                deps.llm,
+                deps.audit,
+                brd_ids=sorted({r for f in defects for r in f.requirements}),
+            )
+            # Prose only: a draft for an unknown finding is dropped, never a new finding.
+            drafts.update({d.finding_id: d for d in result.drafts if d.finding_id in drafts})
+            llm_note = "LLM-drafted prose; classification and values are deterministic"
+        else:
+            llm_note = "template drafts only: no replay fixture for the LLM draft task"
+    deps.audit.append(
+        "classify_failures",
+        "system",
+        output_hash=sha256_json([f.model_dump(mode="json") for f in findings]),
+        brd_ids=sorted({r for f in findings for r in f.requirements}),
+        detail={"counts": counts, "defect_drafts": len(drafts), "drafts": llm_note, "filed": 0},
+    )
+    return {"findings": findings, "defect_drafts": list(drafts.values())}
+
+
+def _rtm(state: PipelineState, attestations: dict) -> Rtm:
+    _, critical = _gating_inputs(state)
+    return make_rtm(
+        _brd(state),
+        load_scope(),
+        _rules(state),
+        state.scenarios,
+        state.reconciliation,
+        state.observations,
+        state.findings,
+        state.coverage,
+        state.model.requirements if state.model else (),
+        state.review,
+        attestations,
+        critical,
+    )
+
+
+def _gate(state: PipelineState, rtm: Rtm) -> GateResult:
+    gating, _ = _gating_inputs(state)
+    executed = sum(r.status != "UNDETERMINED" for r in state.reconciliation)
+    return evaluate(
+        rtm, state.findings, state.coverage, state.review, state.check_reports, executed, gating
+    )
 
 
 @node("build_rtm")
 def build_rtm(state: PipelineState, deps: Deps) -> dict:
-    deps.audit.append("build_rtm", "system", detail={"note": "RTM lands in Phase 5"})
-    return {}
+    scope = load_scope()
+    standing = {
+        rid: a for rid, a in deps.decisions.attestations().items() if rid in scope.attestation
+    }
+    for a in standing.values():
+        deps.audit.append(
+            "build_rtm",
+            f"human:{a.attested_by}",
+            event="hitl_resolved",
+            brd_ids=[a.requirement],
+            human_decision={**a.model_dump(), "reused_from_decisions_file": True},
+        )
+    rtm = _rtm(state, standing)
+    counts: dict[str, int] = {}
+    for r in rtm.rows:
+        counts[r.status] = counts.get(r.status, 0) + 1
+    deps.audit.append(
+        "build_rtm",
+        "system",
+        output_hash=sha256_json(rtm.model_dump(mode="json")),
+        detail={
+            "status_counts": counts,
+            "orphan_requirements": rtm.orphan_requirements,
+            "orphan_scenarios": rtm.orphan_scenarios,
+        },
+    )
+    return {"rtm": rtm, "attestations": standing}
 
 
 @node("confidence_gate")
 def confidence_gate(state: PipelineState, deps: Deps) -> dict:
-    gate = provisional_gate(state.reconciliation, bool(state.review and state.review["human"]))
+    gate = _gate(state, state.rtm)
     deps.audit.append("confidence_gate", "system", event="gate_result", detail=gate.model_dump())
     return {"gate": gate}
 
 
 @node("verdict")
 def verdict(state: PipelineState, deps: Deps) -> dict:
-    deps.audit.append("verdict", "system", detail={"proposed": state.gate.verdict})
+    gate = state.gate
+    deps.audit.append(
+        "verdict",
+        "system",
+        detail={"proposed": gate.verdict, "hard_blockers": gate.hard_blockers, "soft": gate.soft},
+    )
     return {}
 
 
@@ -520,6 +625,7 @@ def verdict(state: PipelineState, deps: Deps) -> dict:
 def hitl_2b(state: PipelineState, deps: Deps) -> dict:
     gate = state.gate
     summary = f"Proposed verdict {gate.verdict}. " + " ".join(gate.reasons)
+    issues = set(gate.spec_issues)
     ans = SignoffAnswer.model_validate(
         interrupt(
             {
@@ -527,7 +633,8 @@ def hitl_2b(state: PipelineState, deps: Deps) -> dict:
                 "verdict": gate.verdict,
                 "summary": summary,
                 "gate": gate.model_dump(),
-                "attestation_required": [],
+                "attestation_required": gate.attestation_required,
+                "spec_issues": [f.model_dump() for f in state.findings if f.id in issues],
             }
         )
     )
@@ -535,16 +642,40 @@ def hitl_2b(state: PipelineState, deps: Deps) -> dict:
         raise FailClosed("an override needs a verdict and a recorded reason")
     if ans.decision == "override" and not is_human(ans.actor):
         raise FailClosed("only a named human can override the verdict")
+    human = is_human(ans.actor)
+    update: dict[str, Any] = {}
+    attested = {r: t for r, t in ans.attestations.items() if r in gate.attestation_required}
+    if attested:
+        if not human:
+            raise FailClosed("only a named human can attest a requirement (D8)")
+        attestations = dict(state.attestations)
+        for rid, text in attested.items():
+            a = Attestation(
+                requirement=rid,
+                statement=text,
+                attested_by=ans.actor.removeprefix("human:"),
+                attested_at=now(),
+                source=f"hitl_2b run {state.run_id}",
+            )
+            deps.decisions.put_attestation(a)
+            attestations[rid] = a
+        # Re-evaluate deterministically with the new attestations; the human signs that.
+        rtm = _rtm(state, attestations)
+        gate = _gate(state, rtm)
+        deps.audit.append("hitl_2b", "system", event="gate_result", detail=gate.model_dump())
+        update = {"rtm": rtm, "attestations": attestations, "gate": gate}
     final = ans.override_verdict if ans.decision == "override" else gate.verdict
+    if not human:
+        final = None  # never final on the system's authority: NOT HUMAN SIGNED
     signoff = {
         **ans.model_dump(),
-        "human": is_human(ans.actor),
+        "human": human,
         "proposed": gate.verdict,
         "final": final,
         "at": now(),
     }
     deps.audit.append("hitl_2b", ans.actor, event="hitl_resolved", human_decision=signoff)
-    return {"signoff": signoff, "final_verdict": final}
+    return {**update, "signoff": signoff, "final_verdict": final}
 
 
 def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
@@ -567,6 +698,7 @@ def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
         "verdict": {
             "proposed": state.gate.verdict if state.gate else None,
             "final": state.final_verdict,
+            "status": "SIGNED" if signoff.get("human") else ("UNSIGNED" if signoff else None),
             "provisional": state.gate.provisional if state.gate else None,
             "signed_by": signoff.get("actor"),
             "human_signed": bool(signoff.get("human")),
@@ -585,6 +717,12 @@ def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
         "scenarios": [s.model_dump(mode="json") for s in state.scenarios],
         "observations": [o.model_dump(mode="json") for o in state.observations],
         "reconciliation": [r.model_dump(mode="json") for r in state.reconciliation],
+        "findings": [f.model_dump(mode="json") for f in state.findings],
+        "defect_drafts": [
+            {**d.model_dump(mode="json"), "status": "draft - not filed"}
+            for d in state.defect_drafts
+        ],
+        "rtm": state.rtm.model_dump(mode="json") if state.rtm else None,
         "audit_excerpt": events[-60:],
     }
 

@@ -40,13 +40,16 @@ RUNS_ROOT = REPO_ROOT / "runs"
 def _checkpoint_types() -> list[tuple[str, str]]:
     """Explicit allow-list for checkpoint deserialization (nothing else is revived)."""
     from stlc.agents.analyse import Ambiguity, Analysis, TestableItem
+    from stlc.agents.classify import DefectDraft
     from stlc.agents.design import DesignedCase, ParamValue, TestDesign
     from stlc.coverage.model import Condition, Constraint, ParameterModel
     from stlc.execution.backend import Observation
     from stlc.execution.reconcile import FieldCheck, Reconciliation
-    from stlc.gating import GateResult
+    from stlc.findings import Finding
+    from stlc.gating import Dimension, GateResult
     from stlc.generation_checks import CheckReport
-    from stlc.hitl import HumanDecision, Option, Question
+    from stlc.hitl import Attestation, HumanDecision, Option, Question
+    from stlc.rtm import Rtm, RtmRow
     from stlc.scenarios import Scenario
     from stlc.state import BrdRef, PipelineState, ProposedCase
 
@@ -64,6 +67,12 @@ def _checkpoint_types() -> list[tuple[str, str]]:
         FieldCheck,
         Reconciliation,
         GateResult,
+        Dimension,
+        Finding,
+        Rtm,
+        RtmRow,
+        Attestation,
+        DefectDraft,
         CheckReport,
         HumanDecision,
         Option,
@@ -100,7 +109,8 @@ class RunOutcome(BaseModel):
     run_id: str
     run_dir: str
     status: str  # complete | failed_closed | rejected | parked
-    verdict: str | None = None
+    verdict: str | None = None  # the gate's verdict (proposed)
+    final_verdict: str | None = None  # only ever set by a named human's sign-off
     human_signed: bool = False
     parked_at: str | None = None
     halt_reason: str | None = None
@@ -183,7 +193,8 @@ def _drive(cfg: RunConfig, run_dir: Path, gate: HumanGate, first_input: Any) -> 
         run_id=cfg.run_id,
         run_dir=str(run_dir),
         status=state.status,
-        verdict=state.final_verdict,
+        verdict=state.gate.verdict if state.gate else None,
+        final_verdict=state.final_verdict,
         halt_reason=state.halt_reason,
     )
     if state.report:

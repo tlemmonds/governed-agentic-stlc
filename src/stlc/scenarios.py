@@ -20,7 +20,7 @@ from stlc.config import REPO_ROOT, Rules, config_dir
 from stlc.coverage.materialize import materialize
 from stlc.coverage.model import Case
 from stlc.oracle import Application, LoanState, apply_payment, cash_advance, underwrite
-from stlc.oracle.money import period_interest
+from stlc.oracle.money import monthly_rate, period_interest, period_interest_raw
 from stlc.oracle.underwriting import UnderwritingResult
 
 REGISTRY_PATH = REPO_ROOT / "scenarios" / "registry.json"
@@ -239,6 +239,7 @@ def servicing_scenarios(catalog: dict, rules: Rules, registry: ScenarioRegistry)
         expected: dict[str, str] = {}
         status: Literal["determined", "undetermined"] = "determined"
         question = None
+        derivation: tuple[str, ...] = ()
         if kind in ("cash_advance", "cash_advance_double_confirm"):
             inputs["amount"] = item["amount"]
             o = cash_advance(loan, item["amount"], rules)
@@ -281,6 +282,12 @@ def servicing_scenarios(catalog: dict, rules: Rules, registry: ScenarioRegistry)
                 }
         elif kind == "interest":
             expected = {"first_interest": str(period_interest(loan.current_balance, loan.apr))}
+            derivation = (
+                f"r = {loan.apr} / 100 / 12 = {monthly_rate(loan.apr)} (full precision)",
+                f"interest = {loan.current_balance} x r = "
+                f"{period_interest_raw(loan.current_balance, loan.apr)}",
+                f"rounded once, half-up at the cent = {expected['first_interest']}",
+            )
         else:
             raise ValueError(f"unknown catalog kind {kind!r}")
         key = scenario_key(kind, inputs)
@@ -297,6 +304,7 @@ def servicing_scenarios(catalog: dict, rules: Rules, registry: ScenarioRegistry)
                 expected_status=status,
                 expected=expected,
                 open_question=question,
+                derivation=derivation,
             )
         )
     return out

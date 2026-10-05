@@ -89,6 +89,17 @@ def fixture_path(settings: LLMSettings, task: str, phash: str) -> Path:
     return settings.fixture_dir / task / f"{phash[:16]}.json"
 
 
+def can_call(
+    task: str, system: str, user: str, schema: type[BaseModel], settings: LLMSettings
+) -> bool:
+    """False only in replay mode with no fixture for this exact prompt. For optional tasks
+    (defect drafts), which are skipped rather than failing the run."""
+    if settings.provider != "replay":
+        return True
+    phash = prompt_hash(task, redact_text(system), redact_text(user), schema)
+    return fixture_path(settings, task, phash).exists()
+
+
 def _call_anthropic(settings: LLMSettings, system: str, user: str, schema: type[T]):
     import anthropic
 

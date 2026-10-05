@@ -1,10 +1,10 @@
 {
   "task": "analyse",
-  "prompt_hash": "cd50fbff00ac54b9b1f318fb3295e7aa007b0edcd88753185ef77c6f508d5c44",
+  "prompt_hash": "4aea933bbe99b834ea89a6fee41d0718575d090720ebfcb425bedf11cadb6f36",
   "provenance": "hand-authored",
   "model": null,
   "note": "Hand-authored by the pipeline builder (Claude Code session, no ANTHROPIC_API_KEY at build time). Not model output. Re-record with LLM_PROVIDER=record.",
-  "created_at": "2026-10-04T18:27:44+00:00",
+  "created_at": "2026-10-05T11:20:19+00:00",
   "output": {
     "testable_items": [
       {
@@ -43,71 +43,6 @@
         "note": "Observable through the UI or the JSON API."
       },
       {
-        "requirement_id": "FR-O1",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O2",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O3",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O4",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O5",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O6",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O7",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O8",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O9",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-O10",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-S1",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-S2",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-S3",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
         "requirement_id": "FR-S4",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
@@ -138,44 +73,9 @@
         "note": "Observable through the UI or the JSON API."
       },
       {
-        "requirement_id": "FR-A1",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-A2",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "FR-A3",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NFR-01",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NFR-02",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NFR-03",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
         "requirement_id": "NFR-04",
         "testability": "attestation",
         "note": "Password hashing and storage are not observable from outside the application."
-      },
-      {
-        "requirement_id": "NFR-05",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
       },
       {
         "requirement_id": "AC-01",
@@ -194,16 +94,6 @@
       },
       {
         "requirement_id": "AC-04",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "AC-05",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "AC-06",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
       },
@@ -253,16 +143,6 @@
         "note": "Observable through the UI or the JSON API."
       },
       {
-        "requirement_id": "NEG-13",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-14",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
         "requirement_id": "NEG-15",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
@@ -273,32 +153,7 @@
         "note": "Observable through the UI or the JSON API."
       },
       {
-        "requirement_id": "NEG-18",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-19",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-20",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-21",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
         "requirement_id": "NEG-22",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-23",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
       },
@@ -309,11 +164,6 @@
       },
       {
         "requirement_id": "NEG-28",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-29",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
       },
@@ -333,27 +183,7 @@
         "note": "Observable through the UI or the JSON API."
       },
       {
-        "requirement_id": "NEG-37",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
         "requirement_id": "NEG-38",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-43",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-44",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-45",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
       },
@@ -374,11 +204,6 @@
       },
       {
         "requirement_id": "NEG-36",
-        "testability": "external",
-        "note": "Observable through the UI or the JSON API."
-      },
-      {
-        "requirement_id": "NEG-42",
         "testability": "external",
         "note": "Observable through the UI or the JSON API."
       }

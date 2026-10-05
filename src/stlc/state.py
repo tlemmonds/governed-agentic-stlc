@@ -11,13 +11,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from stlc.agents.analyse import Analysis
+from stlc.agents.classify import DefectDraft
 from stlc.agents.design import TestDesign
 from stlc.coverage.model import ParameterModel
 from stlc.execution.backend import Observation
 from stlc.execution.reconcile import Reconciliation
+from stlc.findings import Finding
 from stlc.gating import GateResult
 from stlc.generation_checks import CheckReport
-from stlc.hitl import HumanDecision, Question
+from stlc.hitl import Attestation, HumanDecision, Question
+from stlc.rtm import Rtm
 from stlc.scenarios import Scenario
 
 Status = Literal["running", "failed_closed", "rejected", "complete"]
@@ -65,6 +68,10 @@ class PipelineState(BaseModel):
     scenarios: list[Scenario] = Field(default_factory=list)
     observations: list[Observation] = Field(default_factory=list)
     reconciliation: list[Reconciliation] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    defect_drafts: list[DefectDraft] = Field(default_factory=list)
+    attestations: dict[str, Attestation] = Field(default_factory=dict)
+    rtm: Rtm | None = None
 
     gate: GateResult | None = None
     signoff: dict[str, Any] | None = None

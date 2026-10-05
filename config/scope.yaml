@@ -10,3 +10,19 @@ out_of_scope:
   accessibility:
     reason: "Accessibility scans are a non-goal for this demo (spec §15); roadmap item."
     ids: [AC-07, AC-08, NEG-54, NEG-55, NEG-56]
+  deferred:
+    reason: >-
+      Deferred (owner decision D14): no test design or runner flow exists for it yet.
+      Backlog: origination, sign-in and admin flows, input validation, NFRs, exact
+      tier-boundary inputs. Declared here so the gap is visible, never silently uncovered.
+    ids: [FR-O1, FR-O2, FR-O3, FR-O4, FR-O5, FR-O6, FR-O7, FR-O8, FR-O9, FR-O10,
+          FR-S1, FR-S2, FR-S3, FR-A1, FR-A2, FR-A3,
+          NFR-01, NFR-02, NFR-03, NFR-05, AC-05, AC-06,
+          NEG-13, NEG-14, NEG-18, NEG-19, NEG-20, NEG-21, NEG-23, NEG-29, NEG-37,
+          NEG-42, NEG-43, NEG-44, NEG-45]
+
+# In scope, but only a named human can confirm them (D8): evidence type ATTESTATION. They
+# never count as covered and never force RED; GREEN needs a recorded, named attestation
+# (HITL-2b, or a standing attestation in the decisions file).
+attestation:
+  NFR-04: "Password hashing and storage are not observable from outside the application."
