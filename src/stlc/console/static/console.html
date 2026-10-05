@@ -124,9 +124,9 @@ border-radius:5px;padding:1px 7px}
 :root{--llm:#6b46c1;--llm-bg:#f1ecfd;--hum:#0F6E56;--hum-bg:#e3f4ee}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--llm:#c4b1ff;--llm-bg:#2a2240;--hum:#39B790;--hum-bg:#16332a}}
 :root[data-theme=dark]{--llm:#c4b1ff;--llm-bg:#2a2240;--hum:#39B790;--hum-bg:#16332a}
-footer{max-width:1240px;margin:8px auto 0;padding:18px 16px 28px;border-top:1px solid var(--line);
-display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--muted)}
-footer a{color:var(--muted)}footer a:hover{color:var(--fg)}
+.topbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:5px 16px;
+font-size:13px;color:var(--muted);background:var(--bg);border-bottom:1px solid var(--line)}
+.topbar a{color:var(--muted);text-decoration:none}.topbar a:hover,.topbar a.active{color:var(--fg);text-decoration:underline}
 .arch-intro{max-width:860px}
 .legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:4px 0 14px}
 .legend span{display:inline-flex;align-items:center;gap:7px}
@@ -153,6 +153,7 @@ font-family:ui-monospace,Consolas,monospace}
 </style>
 </head>
 <body>
+<div class="topbar"><span>GATE · Governed Agentic Testing Engine</span><a href="#/architecture" id="nav-arch">Architecture</a></div>
 <header>
   <a href="#/" class="brandbar" aria-label="GATE for EverDemo, home">
     <span class="wordmark"><span class="mark" aria-hidden="true">E</span>EverDemo</span>
@@ -163,7 +164,6 @@ font-family:ui-monospace,Consolas,monospace}
   <div class="who" id="who" aria-live="polite"></div>
 </header>
 <main id="app"></main>
-<footer><span>GATE · Governed Agentic Testing Engine</span><a href="#/architecture">Architecture</a><a href="#/runs">Runs</a></footer>
 <script>
 "use strict";
 const app = document.getElementById("app");
@@ -752,6 +752,7 @@ async function route() {
   const onRuns = !!m || location.hash === "#/runs";
   document.getElementById("nav-test").classList.toggle("active", !onRuns);
   document.getElementById("nav-runs").classList.toggle("active", onRuns);
+  document.getElementById("nav-arch").classList.toggle("active", location.hash === "#/architecture");
   if (location.hash === "#/architecture") { document.getElementById("nav-test").classList.remove("active"); architecturePage(); window.scrollTo(0, 0); return; }
   try { await (m ? runView(m[1]) : (location.hash === "#/runs" ? runsPage() : home())); }
   catch (e) { app.replaceChildren(el("p", {class: "err"}, e.message)); }
