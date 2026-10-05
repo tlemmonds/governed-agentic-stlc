@@ -98,6 +98,19 @@ border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
 .story-title{font-size:22px;margin:4px 0 10px}
 .story-text{white-space:pre-wrap;margin-bottom:8px}
 .agent-text{white-space:pre-wrap}
+.md{white-space:normal;line-height:1.55}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.md p{margin:0 0 10px}
+.md h3,.md h4,.md h5{margin:16px 0 6px;line-height:1.3}
+.md h3{font-size:18px}.md h4{font-size:16px}.md h5{font-size:15px;color:var(--muted)}
+.md ul,.md ol{margin:4px 0 10px;padding-left:24px}.md li{margin:3px 0}.md li>ul,.md li>ol{margin:3px 0}
+.md code{font-family:ui-monospace,Consolas,monospace;font-size:.88em;background:var(--chip);
+padding:1px 5px;border-radius:4px}
+.md pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+overflow-x:auto;margin:6px 0 10px}.md pre code{background:none;padding:0;font-size:13px}
+.md blockquote{margin:6px 0 10px;padding:2px 0 2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.md table{margin:6px 0 10px;font-size:14px}.md th{text-transform:none;letter-spacing:0;font-size:13px}
 .tools{font-size:13px;margin:8px 0 0}
 .proposal{border:2px solid var(--accent)}
 .crit{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:14px 0}
@@ -218,6 +231,90 @@ function showUser(u) {
        el("span", {}, el("b", {}, u.name), el("br"), el("span", {class: "muted mono"}, u.login)),
        u.verified ? "" : el("span", {class: "chip YELLOW", title: "Stand-in for company SSO: this login was configured, not authenticated"}, "demo SSO")]
     : [el("span", {class: "chip RED", title: "Set GATE_DEMO_USER in .env and restart GATE"}, "not signed in")]));
+}
+
+// --- Markdown for agent replies --------------------------------------------------------------
+// A small renderer that builds DOM nodes, never HTML strings: the text can quote Azure DevOps
+// content, so nothing in it is ever interpreted as markup. Links are http(s) only.
+const MD_INLINE = /(`+)([^`]+?)\1|\*\*(.+?)\*\*|__(.+?)__|\*(?!\s)([^*]+?)\*|(?<![\w])_(?!\s)([^_]+?)_(?![\w])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+function mdInline(text) {
+  const out = [];
+  const re = new RegExp(MD_INLINE.source, "g");  // per call: the recursion below must not share lastIndex
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[2] !== undefined) out.push(el("code", {}, m[2]));
+    else if (m[3] !== undefined || m[4] !== undefined) out.push(el("strong", {}, mdInline(m[3] ?? m[4])));
+    else if (m[5] !== undefined || m[6] !== undefined) out.push(el("em", {}, mdInline(m[5] ?? m[6])));
+    else if (m[7] !== undefined) out.push(el("a", {href: m[8], target: "_blank", rel: "noopener noreferrer"}, mdInline(m[7])));
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+const MD_LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const MD_RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+const mdCells = line => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+function mdStarts(line, next) {
+  return /^```/.test(line) || /^#{1,6}\s/.test(line) || MD_RULE.test(line) || /^\s*>/.test(line)
+    || MD_LIST.test(line) || (line.includes("|") && /^\s*\|?\s*:?-{2,}/.test(next || ""));
+}
+function mdList(lines, i, indent) {
+  const ordered = /\d/.test(MD_LIST.exec(lines[i])[2]);
+  const list = el(ordered ? "ol" : "ul");
+  while (i < lines.length) {
+    const m = MD_LIST.exec(lines[i]);
+    if (!m) {
+      // a continuation line belongs to the previous item; a blank line or new block ends the list
+      if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && list.lastChild) { list.lastChild.append(" ", ...mdInline(lines[i].trim())); i++; continue; }
+      break;
+    }
+    const ind = m[1].replace(/\t/g, "    ").length;
+    if (ind < indent) break;
+    if (ind > indent && list.lastChild) { const [sub, j] = mdList(lines, i, ind); list.lastChild.append(sub); i = j; continue; }
+    if (/\d/.test(m[2]) !== ordered) break;
+    list.append(el("li", {}, mdInline(m[3])));
+    i++;
+  }
+  return [list, i];
+}
+function md(src) {
+  const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if (/^```/.test(line)) {
+      const body = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) body.push(lines[i]);
+      out.push(el("pre", {}, el("code", {}, body.join("\n")))); i++; continue;
+    }
+    let m = /^(#{1,6})\s+(.*?)\s*#*$/.exec(line);
+    if (m) { out.push(el(["h3", "h3", "h4", "h5", "h5", "h5"][m[1].length - 1], {}, mdInline(m[2]))); i++; continue; }
+    if (MD_RULE.test(line)) { out.push(el("hr")); i++; continue; }
+    if (/^\s*>/.test(line)) {
+      const body = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) body.push(lines[i].replace(/^\s*>\s?/, ""));
+      out.push(el("blockquote", {}, md(body.join("\n")))); continue;
+    }
+    if (line.includes("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
+      const head = mdCells(line), rows = [];
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) rows.push(mdCells(lines[i]));
+      out.push(el("div", {class: "scroll"}, el("table", {},
+        el("thead", {}, el("tr", {}, head.map(h => el("th", {}, mdInline(h))))),
+        el("tbody", {}, rows.map(r => el("tr", {}, head.map((_, k) => el("td", {}, mdInline(r[k] || "")))))))));
+      continue;
+    }
+    if (MD_LIST.test(line)) {
+      const [list, j] = mdList(lines, i, MD_LIST.exec(line)[1].replace(/\t/g, "    ").length);
+      out.push(list); i = j; continue;
+    }
+    const para = [line.trim()];
+    for (i++; i < lines.length && lines[i].trim() && !mdStarts(lines[i], lines[i + 1]); i++) para.push(lines[i].trim());
+    out.push(el("p", {}, para.map((t, k) => [k ? el("br") : "", mdInline(t)])));
+  }
+  return out;
 }
 
 // --- home: "What would you like to test today?" ---------------------------------------------
@@ -398,7 +495,7 @@ async function home() {
       const res = await postJSON("/api/chat", {session_id: sessionId, text, actor: who});
       sessionId = res.session_id || sessionId;
       const kids = [];
-      if (res.text) kids.push(el("div", {class: "agent-text"}, res.text));
+      if (res.text) kids.push(el("div", {class: "agent-text md"}, md(res.text)));
       if ((res.tools_used || []).length) kids.push(el("p", {class: "muted tools"}, "Looked at: ",
         [...new Set(res.tools_used)].map(t => chip(t.replaceAll("_", " "), "plain"))));
       for (const c of res.cards || []) {

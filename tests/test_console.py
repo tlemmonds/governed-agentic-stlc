@@ -402,3 +402,13 @@ def test_demo_sso_identity():
     assert DemoSso("  ").current() is None
     with pytest.raises(IdentityNotConfigured):
         DemoSso("Todd Lemmonds")  # a typed name is not a login
+
+
+def test_page_never_builds_html_from_strings():
+    # Agent replies are rendered as Markdown by building DOM nodes; text that quotes Azure
+    # DevOps content must never be parsed as markup.
+    page = (Path(__file__).parents[1] / "src/stlc/console/static/console.html").read_text("utf-8")
+    script = page[page.index("<script>") :]
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in script, sink
+    assert "function md(" in script and 'rel: "noopener noreferrer"' in script
