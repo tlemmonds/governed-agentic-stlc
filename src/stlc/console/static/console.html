@@ -121,6 +121,35 @@ border-radius:5px;padding:1px 7px}
 .focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
 .events tr.fail td{background:var(--red-bg)}
+:root{--llm:#6b46c1;--llm-bg:#f1ecfd;--hum:#0F6E56;--hum-bg:#e3f4ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--llm:#c4b1ff;--llm-bg:#2a2240;--hum:#39B790;--hum-bg:#16332a}}
+:root[data-theme=dark]{--llm:#c4b1ff;--llm-bg:#2a2240;--hum:#39B790;--hum-bg:#16332a}
+footer{max-width:1240px;margin:8px auto 0;padding:18px 16px 28px;border-top:1px solid var(--line);
+display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--muted)}
+footer a{color:var(--muted)}footer a:hover{color:var(--fg)}
+.arch-intro{max-width:860px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;margin:4px 0 14px}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.legend i{width:14px;height:14px;border-radius:4px;border:2px solid}
+.k-det{--k:var(--muted);--kb:var(--panel)}.k-llm{--k:var(--llm);--kb:var(--llm-bg)}
+.k-hum{--k:var(--hum);--kb:var(--hum-bg)}.k-ext{--k:var(--accent);--kb:var(--blue-bg)}
+.legend i{border-color:var(--k);background:var(--kb)}
+svg.arch{width:100%;min-width:900px;height:auto;display:block;font-family:inherit}
+svg.arch .box{fill:var(--kb);stroke:var(--k);stroke-width:1.6}
+svg.arch .t{fill:var(--fg);font-weight:700;font-size:15px}
+svg.arch .s{fill:var(--fg);font-size:12.5px;opacity:.85}
+svg.arch .tag{fill:var(--k);font-size:10.5px;font-weight:800;letter-spacing:.08em}
+svg.arch .frame{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:6 5}
+svg.arch .frame-t{fill:var(--muted);font-size:13px;font-weight:700;letter-spacing:.04em}
+svg.arch .ln{stroke:var(--muted);stroke-width:1.6;fill:none}
+svg.arch .ln.dash{stroke-dasharray:5 4}
+svg.arch .lbl{fill:var(--muted);font-size:11.5px}
+svg.arch marker path{fill:var(--muted)}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 6px}
+.node{border:1.6px solid var(--k);background:var(--kb);border-radius:7px;padding:4px 9px;font-size:13px;
+font-family:ui-monospace,Consolas,monospace}
+.flow .arr{color:var(--muted)}
+.guar td:first-child{font-weight:600;width:34%}
 </style>
 </head>
 <body>
@@ -134,6 +163,7 @@ border-radius:5px;padding:1px 7px}
   <div class="who" id="who" aria-live="polite"></div>
 </header>
 <main id="app"></main>
+<footer><span>GATE · Governed Agentic Testing Engine</span><a href="#/architecture">Architecture</a><a href="#/runs">Runs</a></footer>
 <script>
 "use strict";
 const app = document.getElementById("app");
@@ -594,12 +624,118 @@ async function runView(runId) {
   timer = setInterval(() => refresh().catch(() => {}), TERMINAL.has(status) ? 5000 : 1500);
 }
 
+// --- architecture -----------------------------------------------------------------------------
+const SVGNS = "http://www.w3.org/2000/svg";
+function sv(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  for (const k of kids.flat(Infinity)) if (k !== null && k !== undefined && k !== "") n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+}
+const KIND_TAG = {det: "DETERMINISTIC", llm: "LLM · PROPOSES", hum: "HUMAN · DECIDES", ext: "EXTERNAL"};
+function archBox(x, y, w, h, kind, title, lines) {
+  return sv("g", {class: "k-" + kind},
+    sv("rect", {class: "box", x, y, width: w, height: h, rx: 9}),
+    sv("text", {class: "tag", x: x + 12, y: y + 18}, KIND_TAG[kind]),
+    sv("text", {class: "t", x: x + 12, y: y + 38}, title),
+    lines.map((l, i) => sv("text", {class: "s", x: x + 12, y: y + 58 + i * 17}, l)));
+}
+function arrow(points, opts = {}) {
+  const d = "M" + points.map(p => p.join(",")).join(" L");
+  return sv("path", {class: "ln" + (opts.dash ? " dash" : ""), d, "marker-end": "url(#ah)", ...(opts.both ? {"marker-start": "url(#ah)"} : {})});
+}
+const label = (x, y, t, anchor = "middle") => sv("text", {class: "lbl", x, y, "text-anchor": anchor}, t);
+
+function archDiagram() {
+  const stages = [
+    ["det", "Understand", ["ingest BRD snapshot", "analyse (LLM: gaps,", "testability)"]],
+    ["hum", "Clarify · HITL-1", ["human answers", "spec questions", "(kept in decisions)"]],
+    ["llm", "Design", ["LLM proposes inputs", "checks + coverage", "+ gap fill (code)"]],
+    ["hum", "Approve · HITL-2a", ["approve, edit or", "reject the test set"]],
+    ["det", "Execute", ["oracle computes", "expected values;", "run API + UI"]],
+    ["det", "Judge", ["reconcile, classify", "RTM, confidence", "gate (gating.yaml)"]],
+    ["hum", "Sign · HITL-2b", ["verdict is final", "only when a named", "human signs"]],
+  ];
+  const sx = i => 36 + i * 162;
+  return sv("svg", {class: "arch", viewBox: "0 0 1200 600", role: "img",
+      "aria-label": "GATE architecture: engineer, console, intake agent and Azure DevOps on top; the governed pipeline in the middle; spec, execution, application under test and the audit record below"},
+    sv("defs", {}, sv("marker", {id: "ah", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse"},
+      sv("path", {d: "M0,0 L10,5 L0,10 z"}))),
+    // row 1: who and where
+    archBox(20, 30, 210, 100, "hum", "QA engineer", ["opens GATE from VS Code", "signed in through SSO"]),
+    archBox(290, 30, 250, 100, "det", "GATE console", ["stories, test cases, runs", "checkpoint answers"]),
+    archBox(610, 30, 250, 100, "llm", "Intake agent (Claude)", ["read tools + propose_run", "cannot start, answer, sign"]),
+    archBox(930, 30, 250, 100, "ext", "Azure DevOps", ["user stories, read-only", "PAT in a header, no PII"]),
+    arrow([[230, 80], [288, 80]]), label(259, 72, "uses"),
+    arrow([[540, 80], [608, 80]], {both: true}), label(574, 72, "chat"),
+    arrow([[860, 80], [928, 80]]), label(894, 72, "reads"),
+    // console -> pipeline, agent reads runs
+    arrow([[415, 130], [415, 188]]), label(424, 158, "starts runs · delivers answers (matched by payload hash)", "start"),
+    arrow([[790, 188], [790, 132]], {dash: true}), label(800, 172, "reads run results", "start"),
+    // row 2: the governed pipeline
+    sv("rect", {class: "frame", x: 20, y: 190, width: 1160, height: 200, rx: 12}),
+    sv("text", {class: "frame-t", x: 36, y: 214}, "GOVERNED PIPELINE · the LangGraph hub is the only router · every step writes the audit log"),
+    stages.map(([k, t, l], i) => archBox(sx(i), 230, 148, 140, k, t, l)),
+    stages.slice(1).map((_, i) => arrow([[sx(i) + 148, 300], [sx(i + 1) - 2, 300]])),
+    // row 3: inputs, execution, record
+    archBox(20, 460, 270, 120, "det", "Spec & policy", ["BRD snapshot (versioned, hashed)", "rules · scope · gating · criteria", "decisions file (human answers)"]),
+    archBox(330, 460, 270, 120, "det", "The record", ["audit.jsonl: append-only,", "hash-chained; chat audited too", "bundle.json → report.html"]),
+    archBox(640, 460, 260, 120, "ext", "Execution backends", ["replay: recorded evidence", "live: Kane CLI + HyperExecute", "Playwright: Chromium, WebKit"]),
+    archBox(940, 460, 240, 120, "ext", "EverDemo (AUT)", ["never modified", "bug flags only via the", "demo controller"]),
+    arrow([[155, 458], [155, 392]]), label(165, 430, "feeds", "start"),
+    arrow([[465, 392], [465, 458]]), label(475, 430, "records", "start"),
+    arrow([[sx(4) + 74, 372], [sx(4) + 74, 458]]), label(sx(4) + 84, 430, "runs tests", "start"),
+    arrow([[900, 520], [938, 520]]));
+}
+
+function flowStrip() {
+  const nodes = [["ingest_brd", "det"], ["analyse", "llm"], ["hitl_1", "hum"], ["design", "llm"], ["generation_checks", "det"],
+    ["coverage_analysis", "det"], ["gap_fill", "det"], ["hitl_2a", "hum"], ["build_scenarios", "det"], ["execute", "ext"],
+    ["reconcile", "det"], ["classify_failures", "det"], ["build_rtm", "det"], ["confidence_gate", "det"], ["verdict", "det"],
+    ["hitl_2b", "hum"], ["publish_report", "det"]];
+  const out = [];
+  nodes.forEach(([n, k], i) => { if (i) out.push(el("span", {class: "arr", "aria-hidden": "true"}, "→")); out.push(el("span", {class: "node k-" + k}, n)); });
+  return el("div", {class: "flow"}, out);
+}
+
+function architecturePage() {
+  const legend = el("div", {class: "legend"},
+    [["det", "Deterministic code"], ["llm", "LLM: proposes, never decides"], ["hum", "Human: decides and signs"], ["ext", "External system"]]
+      .map(([k, t]) => el("span", {class: "k-" + k}, el("i"), t)));
+  const rules = [
+    ["No LLM in the verdict", "Findings (findings.py), the RTM and the confidence gate (gating.yaml) are code. The LLM drafts defect prose at most, and the verdict never depends on it."],
+    ["No LLM-authored expected values", "The design schema has no field for them (extra=\"forbid\"). Expected values come only from the oracle, in build_scenarios."],
+    ["A human is accountable", "HITL-1, HITL-2a and HITL-2b. An answer counts only for the checkpoint whose payload hash it names, from the signed-in user. Auto-approve is never final."],
+    ["Fail closed", "Missing evidence is never a pass, and an unlisted gate trigger counts as hard. With nobody signed in, GATE is read-only."],
+    ["Everything is on the record", "Each run and each chat session has an append-only, hash-chained audit log (stlc audit verify)."],
+    ["The AUT is never modified", "Only the demo controller (demo/) touches the bug-control API, under a lock, and it refuses flags it didn't set."],
+    ["No secrets or real PII", "Secrets come from .env, which is gitignored. Credentials go in headers, never URLs, and logs are redacted. Data is synthetic, and ADO person fields are dropped."],
+  ];
+  app.replaceChildren(
+    el("section", {class: "card"},
+      el("h2", {}, "How GATE works"),
+      el("p", {class: "arch-intro"}, "GATE (Governed Agentic Testing Engine) is a quality gate for agentic testing. Agents propose, code decides, a named human signs, and every step is on the record."),
+      legend,
+      el("div", {class: "scroll"}, archDiagram())),
+    el("section", {class: "card"},
+      el("h2", {}, "The pipeline, node by node"),
+      el("p", {class: "muted"}, "Each step either succeeds or routes the run to publish_report as failed closed. generation_checks sends a failed design back to design, and coverage_analysis ↔ gap_fill loop a bounded number of times until coverage is complete. hitl_1, hitl_2a and hitl_2b pause the run until a person answers in the console (a run parks after 90 minutes and resumes on answer)."),
+      flowStrip()),
+    el("section", {class: "card"},
+      el("h2", {}, "Where each rule is enforced"),
+      el("div", {class: "scroll"}, el("table", {class: "guar"},
+        el("thead", {}, el("tr", {}, el("th", {}, "rule"), el("th", {}, "how"))),
+        el("tbody", {}, rules.map(([a, b]) => el("tr", {}, el("td", {}, a), el("td", {}, b))))))));
+}
+
+
 async function route() {
   clearInterval(timer);
   const m = location.hash.match(/^#\/run\/([A-Za-z0-9_.-]+)$/);
   const onRuns = !!m || location.hash === "#/runs";
   document.getElementById("nav-test").classList.toggle("active", !onRuns);
   document.getElementById("nav-runs").classList.toggle("active", onRuns);
+  if (location.hash === "#/architecture") { document.getElementById("nav-test").classList.remove("active"); architecturePage(); window.scrollTo(0, 0); return; }
   try { await (m ? runView(m[1]) : (location.hash === "#/runs" ? runsPage() : home())); }
   catch (e) { app.replaceChildren(el("p", {class: "err"}, e.message)); }
 }

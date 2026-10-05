@@ -101,6 +101,7 @@ def test_a_run_is_answered_and_signed_in_the_browser(tmp_path):
     c = Client(_console(tmp_path))
     try:
         assert b"GATE" in c.get("/") and b"EverDemo" in c.get("/")
+        assert b'href="#/architecture"' in c.get("/")  # footer link to the architecture page
         status, body = c.post("/api/runs", {"bugs": "none", "mode": "replay"})
         assert status == 201
         rid = body["run_id"]
