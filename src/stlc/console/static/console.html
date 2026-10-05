@@ -162,7 +162,7 @@ border-radius:5px;padding:1px 7px}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:#181a1d}}
 :root[data-theme=dark]{--side:#181a1d}
 .shell{display:flex;min-height:100vh}
-.side{position:sticky;top:0;height:100vh;width:272px;flex:none;display:flex;flex-direction:column;
+.side{position:sticky;top:0;z-index:30;height:100vh;width:272px;flex:none;display:flex;flex-direction:column;
 background:var(--side);border-right:1px solid var(--line);transition:width .18s ease;overflow:hidden}
 .side-top{display:flex;align-items:center;gap:8px;padding:12px 10px 10px}
 .side .brandbar{gap:10px;color:var(--fg);text-decoration:none;white-space:nowrap}
