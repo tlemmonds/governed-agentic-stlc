@@ -77,8 +77,10 @@ expected_runs:
          oracle: "first payment 921.34", aut: "921.33", ui_equals_api: true}
       - {bug: B08, requirement: NEG-38, classification: PRODUCT_DEFECT,
          oracle: "interest 142.42", aut: "142.41", ui_equals_api: true}
+      # B08 is active alongside B09, so the API balance carries B08's cent:
+      # 9500.00 + 142.41 - 1000.00 = 8642.41 (B09's own signature assumes B08 off).
       - {bug: B09, requirement: AC-04, classification: PRODUCT_DEFECT,
-         oracle: "balance 8642.42", ui: "9500.00", api: "8642.42", ui_equals_api: false}
+         oracle: "balance 8642.42", ui: "9500.00", api: "8642.41", ui_equals_api: false}
   none:
     verdict: GREEN
     findings: []
