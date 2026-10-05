@@ -19,7 +19,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -54,7 +54,7 @@ class LLMSettings(BaseModel):
             "provider": os.environ.get("LLM_PROVIDER"),
             "model": os.environ.get("LLM_MODEL"),
         }
-        return cls(**{k: v for k, v in env.items() if v}, **overrides)
+        return cls(**{**{k: v for k, v in env.items() if v}, **overrides})  # explicit wins
 
 
 class LLMCall(BaseModel):
@@ -192,6 +192,81 @@ def call_llm(
             detail={"provider": settings.provider, "request_id": request_id},
         )
     return result, call
+
+
+def _plain(obj: Any) -> Any:
+    """JSON-able form of messages that mix dicts and SDK content blocks (for hashing)."""
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump(mode="json")
+    if isinstance(obj, dict):
+        return {k: _plain(v) for k, v in obj.items()}
+    if isinstance(obj, list | tuple):
+        return [_plain(v) for v in obj]
+    return obj
+
+
+def call_llm_messages(
+    task: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    settings: LLMSettings,
+    audit: AuditLog | None = None,
+    client: Any = None,
+    max_tokens: int = 16000,
+) -> Any:
+    """One multi-turn, tool-using request (the console's intake agent). The same gateway
+    rules as :func:`call_llm`: one provider seam, typed failures (``LLMError``), and an audit
+    record with hashes only. Callers redact the text they put into ``messages``.
+
+    No replay fixtures: a conversation is not reproducible input, and nothing this call
+    returns can decide a verdict (the agent only reads and proposes)."""
+    import anthropic
+
+    client = client or anthropic.Anthropic()
+    system = redact_text(system)
+    phash = sha256_json(
+        {"task": task, "system": system, "tools": tools, "messages": _plain(messages)}
+    )
+    try:
+        response = client.beta.messages.create(
+            model=settings.model,
+            max_tokens=max_tokens,
+            # stable prefix (tools, then system) cached; the conversation follows it
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            tools=tools,
+            messages=messages,
+            output_config={"effort": settings.effort},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        )
+    except anthropic.AuthenticationError as exc:
+        raise LLMError("Anthropic rejected the credentials (check ANTHROPIC_API_KEY)") from exc
+    except anthropic.RateLimitError as exc:
+        raise LLMError("Anthropic rate limit; try again shortly") from exc
+    except anthropic.APIStatusError as exc:
+        raise LLMError(f"Anthropic API error {exc.status_code}") from exc
+    except anthropic.APIConnectionError as exc:
+        raise LLMError("Anthropic API unreachable") from exc
+    if audit:
+        usage = getattr(response, "usage", None)
+        audit.append(
+            step=f"llm:{task}",
+            actor=f"llm:{response.model}",
+            event="llm_call",
+            model=response.model,
+            prompt_hash=phash,
+            output_hash=sha256_json(_plain(response.content)),
+            detail={
+                "provider": "anthropic",
+                "request_id": getattr(response, "_request_id", None),
+                "stop_reason": response.stop_reason,
+                "input_tokens": getattr(usage, "input_tokens", None),
+                "output_tokens": getattr(usage, "output_tokens", None),
+                "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None),
+            },
+        )
+    return response
 
 
 def write_hand_authored_fixture(

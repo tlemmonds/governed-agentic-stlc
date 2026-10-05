@@ -75,6 +75,9 @@ border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
 .bubble.agent{background:var(--panel);border:1px solid var(--line)}
 .story-title{font-size:22px;margin:4px 0 10px}
 .story-text{white-space:pre-wrap;margin-bottom:8px}
+.agent-text{white-space:pre-wrap}
+.tools{font-size:13px;margin:8px 0 0}
+.proposal{border:2px solid var(--accent)}
 .story h3{font-size:16px;margin:16px 0 6px}
 .card.inset{background:var(--bg);margin-top:16px}
 .focus{border:2px solid var(--accent)}
@@ -172,7 +175,7 @@ function requirementTable(rows) {
       el("td", {}, (r.evidence || []).map(e => chip(e, "plain"))))))));
 }
 
-function storyCard(res, cfg) {
+function storyCard(res, cfg, withStart = true) {
   const s = res.story;
   const opts = runOptions(cfg);
   const [btn, msg] = startButton(`Test story ${s.id}`, opts, {story_id: s.id});
@@ -190,9 +193,28 @@ function storyCard(res, cfg) {
       el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]
       : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
     s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : "",
-    el("div", {class: "card inset"}, el("h3", {}, "Test this story"),
+    !withStart ? "" : el("div", {class: "card inset"}, el("h3", {}, "Test this story"),
       el("p", {class: "muted"}, "Starts a governed run (the full approved test set, with both human checkpoints) and puts this story's requirements and findings first."),
       opts.node, btn, msg));
+}
+
+function proposalCard(p, sessionId) {
+  const msg = el("p", {class: "err"});
+  const btn = el("button", {onclick: async () => {
+    btn.disabled = true; msg.textContent = "";
+    try {
+      const r = await postJSON("/api/runs", {bugs: p.bugs, spec_version: p.spec_version, mode: p.mode,
+        story_id: p.story_id, actor: actor(), proposal: {session_id: sessionId, reason: p.reason}});
+      location.hash = "#/run/" + r.run_id;
+    } catch (e) { msg.textContent = e.message; btn.disabled = false; }
+  }}, "Start this run");
+  return el("div", {class: "card inset proposal"},
+    el("h3", {}, "Proposed run"),
+    el("p", {}, p.reason),
+    el("p", {}, chip("preset " + p.bugs, "plain"), " ", chip("spec " + p.spec_version, "plain"), " ",
+      chip(p.mode, "plain"), p.story_id ? [" ", chip(`story ${p.story_id}`, "plain"), " ", p.story_title || ""] : ""),
+    el("p", {class: "muted"}, "The agent only proposes. Starting it records you as the person who started the run; you still approve the test set and sign the verdict."),
+    btn, msg);
 }
 
 async function home() {
@@ -200,15 +222,30 @@ async function home() {
   const thread = el("div", {class: "thread"});
   const box = el("textarea", {class: "composer-input", rows: 2, placeholder: "I would like to test user story 169", "aria-label": "What would you like to test today?"});
   const send = el("button", {class: "send", "aria-label": "Send"}, "Send");
+  let sessionId = null;
   async function ask() {
     const text = box.value.trim();
     if (!text) return;
+    let who;
+    try { who = actor(); } catch (e) { thread.append(el("p", {class: "err"}, e.message)); return; }
     box.value = ""; send.disabled = true;
-    const reply = el("div", {class: "bubble agent"}, el("span", {class: "muted"}, "Looking it up in Azure DevOps…"));
-    thread.prepend(el("div", {class: "turn"}, el("div", {class: "bubble user"}, text), reply));
+    const reply = el("div", {class: "bubble agent"}, el("span", {class: "muted"}, cfg.agent ? "Thinking…" : "Looking it up…"));
+    const turn = el("div", {class: "turn"}, el("div", {class: "bubble user"}, text), reply);
+    thread.append(turn);
+    turn.scrollIntoView({block: "end", behavior: "smooth"});
     try {
-      const res = await postJSON("/api/ask", {text});
-      reply.replaceChildren(res.kind === "story" ? storyCard(res, cfg) : el("p", {}, res.message));
+      const res = await postJSON("/api/chat", {session_id: sessionId, text, actor: who});
+      sessionId = res.session_id || sessionId;
+      const kids = [];
+      if (res.text) kids.push(el("div", {class: "agent-text"}, res.text));
+      if ((res.tools_used || []).length) kids.push(el("p", {class: "muted tools"}, "Looked at: ",
+        [...new Set(res.tools_used)].map(t => chip(t.replaceAll("_", " "), "plain"))));
+      for (const c of res.cards || []) {
+        if (c.type === "story") kids.push(storyCard(c, cfg, !(res.cards || []).some(x => x.type === "proposal")));
+        else if (c.type === "proposal") kids.push(proposalCard(c, sessionId));
+      }
+      if (!kids.length) kids.push(el("p", {class: "muted"}, "(no answer)"));
+      reply.replaceChildren(...kids);
     } catch (e) { reply.replaceChildren(el("p", {class: "err"}, e.message)); }
     send.disabled = false; box.focus();
   }
@@ -222,7 +259,9 @@ async function home() {
     el("section", {class: "hero"},
       el("h1", {class: "prompt"}, "What would you like to test today?"),
       el("div", {class: "composer"}, box, send),
-      el("p", {class: "muted hint"}, "Name a user story or work item from Azure DevOps, e.g. \"I would like to test user story 169\"."),
+      el("p", {class: "muted hint"}, cfg.agent
+        ? "Intake agent (Claude): it reads Azure DevOps stories, BRD requirements and past runs, and can propose a run. You start runs and sign verdicts."
+        : "Pattern mode: name a story or work item, e.g. \"I would like to test user story 169\". Add ANTHROPIC_API_KEY to .env to turn on the chat agent."),
       thread),
     el("details", {class: "card"}, el("summary", {}, "Start a full run without a story"),
       opts.node, startBtn, startMsg),

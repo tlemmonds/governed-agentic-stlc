@@ -171,8 +171,13 @@ user story 169"*, and the console:
    (e.g. `AC-02` in an acceptance criterion or a tag), with each one's status from the latest run;
 3. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
-The box understands requests for a story or work item by number. It is a fixed pattern match,
-not an LLM, so anything else gets a hint back. Person fields (assigned to, created by) are never
+With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with the **intake agent** (Claude Opus 5.5).
+Ask it things like *"what does story 169 cover and did it pass last time?"* or *"what should I run
+to check the cash-advance fee?"*. It can only read: Azure DevOps stories, BRD requirements and
+past runs. It acts through one tool, *propose a run*, which renders as a card that you start
+yourself. It cannot start runs, answer checkpoints, sign or override verdicts, or change rules or
+AUT flags. Each conversation has its own hash-chained audit log under `runs/_console/`. Without
+a key, the box falls back to a pattern match on story numbers. Person fields (assigned to, created by) are never
 fetched into the console, and a story that names no BRD requirement is flagged as untraceable.
 
 The console also lets you:

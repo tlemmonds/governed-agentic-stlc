@@ -20,7 +20,9 @@ would replace the name field). State-changing requests must be same-origin JSON 
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -29,6 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from stlc.audit import AuditLog
 from stlc.config import REPO_ROOT
 from stlc.demo.launch import launch, relaunch
 from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
@@ -84,6 +87,8 @@ class Console:
         replay_decisions: Path = DEMO_DECISIONS,
         live_decisions: Path = DECISIONS_PATH,
         stories: Any = None,  # an AdoStories-like source; from .env on first use
+        llm_client: Any = None,  # Anthropic client for the intake agent (tests: a fake)
+        agent_enabled: bool | None = None,  # default: on when a key is configured
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -96,6 +101,13 @@ class Console:
         self._stories = stories
         self._story_cache: dict[int, Story] = {}
         self._known_ids: set[str] | None = None
+        self.llm_client = llm_client
+        self.agent_enabled = (
+            agent_enabled
+            if agent_enabled is not None
+            else bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        )
+        self.chats: dict[str, Any] = {}
 
     # --- reading -------------------------------------------------------------------------
 
@@ -283,6 +295,129 @@ class Console:
             "latest_run": latest[0] if latest else None,
         }
 
+    # --- read-only views the intake agent's tools use ----------------------------------
+
+    def latest_bundle_data(self) -> dict[str, Any] | None:
+        latest = self._latest_bundle()
+        return latest[1] if latest else None
+
+    def ask_story(self, work_item_id: int) -> dict[str, Any]:
+        """Story + linked requirement rows (raises ConsoleError for the HTTP layer)."""
+        try:
+            story = self.story(work_item_id)
+        except StoryNotConfigured as exc:
+            raise ConsoleError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
+        except StoryNotFound as exc:
+            raise ConsoleError(HTTPStatus.NOT_FOUND, str(exc)) from exc
+        except StoryError as exc:
+            raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+        latest = self._latest_bundle()
+        return {
+            "story": story.model_dump(),
+            "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
+            "latest_run": latest[0] if latest else None,
+        }
+
+    def search_requirements(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        from stlc.brd import ingest
+
+        words = [w for w in re.findall(r"[\w$.%-]+", query.lower()) if len(w) > 1][:8]
+        if not words:
+            return []
+        hits = [
+            rid
+            for rid, r in ingest("current").requirements.items()
+            if all(w in r.text.lower() or w == rid.lower() for w in words)
+        ]
+        return self.requirement_rows(hits[:limit], self.latest_bundle_data())
+
+    def run_summary(self, run_id: str) -> dict[str, Any]:
+        d = self._dir(run_id)
+        st = self.state(run_id)
+        bundle = _read_json(d / "bundle.json") or {}
+        gate = bundle.get("gate") or {}
+        counts: dict[str, int] = {}
+        for f in bundle.get("findings") or []:
+            counts[f["classification"]] = counts.get(f["classification"], 0) + 1
+        return {
+            "run_id": run_id,
+            "status": st["status"],
+            "mode": st.get("mode"),
+            "spec_version": st.get("spec_version"),
+            "verdict_proposed": st.get("verdict"),
+            "verdict_final": st.get("final"),
+            "signed_by": st.get("signed_by"),
+            "hard_blockers": gate.get("hard_blockers", []),
+            "soft_thresholds": gate.get("soft", []),
+            "reasons": [r[:400] for r in gate.get("reasons", [])[:8]],
+            "finding_counts": counts,
+            "story": (st.get("metadata") or {}).get("story"),
+        }
+
+    def validate_proposal(self, args: dict[str, Any]) -> dict[str, Any]:
+        bugs, spec, mode = args.get("bugs"), args.get("spec_version"), args.get("mode")
+        if bugs not in PRESETS or spec not in SPEC_VERSIONS or mode not in ("replay", "live"):
+            raise ValueError("unknown preset, spec version or mode")
+        if mode == "live" and not self.allow_live:
+            raise ValueError("live runs are off in this console; propose a replay run")
+        story_id = args.get("story_id")
+        title = None
+        if story_id is not None:
+            title = self.story(int(story_id)).title
+        return {
+            "bugs": bugs,
+            "spec_version": spec,
+            "mode": mode,
+            "story_id": int(story_id) if story_id is not None else None,
+            "story_title": title,
+            "reason": str(args.get("reason", ""))[:500],
+        }
+
+    # --- chat --------------------------------------------------------------------------
+
+    def chat(self, session_id: str | None, text: str, actor: str) -> dict[str, Any]:
+        text = text.strip()[:4000]
+        if not text:
+            raise ConsoleError(HTTPStatus.BAD_REQUEST, "say something first")
+        if not self.agent_enabled:
+            res = self.ask(text)
+            cards = [{"type": "story", **res}] if res["kind"] == "story" else []
+            return {
+                "mode": "pattern",
+                "session_id": session_id,
+                "text": res.get("message", ""),
+                "cards": cards,
+                "tools_used": [],
+            }
+        from stlc.agents.intake import ChatSession, IntakeAgent
+        from stlc.llm_gateway import LLMError, LLMSettings
+
+        with self._lock:
+            session = self.chats.get(session_id or "")
+            if session is None:
+                sid = "chat-" + secrets.token_hex(6)
+                log = AuditLog(self.runs_root / "_console" / f"{sid}.jsonl", sid)
+                session = self.chats[sid] = ChatSession(id=sid, audit=log)
+                session.busy = threading.Lock()
+        if not session.busy.acquire(blocking=False):
+            raise ConsoleError(HTTPStatus.CONFLICT, "still answering your last message")
+        try:
+            settings = LLMSettings.from_env(effort=os.environ.get("CONSOLE_AGENT_EFFORT", "medium"))
+            agent = IntakeAgent(self, settings, self.llm_client)
+            result = agent.turn(session, text, actor)
+        except LLMError as exc:
+            raise ConsoleError(HTTPStatus.BAD_GATEWAY, f"the agent is unavailable: {exc}") from exc
+        finally:
+            session.busy.release()
+        return {
+            "mode": "agent",
+            "model": settings.model,
+            "session_id": session.id,
+            "text": result.text,
+            "cards": result.cards,
+            "tools_used": result.tools_used,
+        }
+
     def focus(self, run_id: str) -> dict[str, Any]:
         d = self._dir(run_id)
         story = ((_read_json(d / "run.json") or {}).get("metadata") or {}).get("story")
@@ -311,7 +446,13 @@ class Console:
         handle.thread.start()
 
     def start_run(
-        self, bugs: str, mode: str, spec_version: str, story_id: int | None = None
+        self,
+        bugs: str,
+        mode: str,
+        spec_version: str,
+        story_id: int | None = None,
+        started_by: str | None = None,
+        proposal: dict[str, Any] | None = None,
     ) -> str:
         if bugs not in PRESETS or spec_version not in SPEC_VERSIONS:
             raise ConsoleError(HTTPStatus.BAD_REQUEST, "unknown preset or spec version")
@@ -322,6 +463,15 @@ class Console:
                 HTTPStatus.BAD_REQUEST, "live runs are off: start the console with --allow-live"
             )
         metadata: dict[str, Any] = {"aut_bug_preset": bugs, "mode": mode, "channel": "web-console"}
+        if started_by:
+            metadata["started_by"] = started_by
+        if proposal:
+            # the agent proposed it; the human above started it (D18)
+            metadata["proposed_by"] = {
+                "agent": "intake",
+                "chat_session": str(proposal.get("session_id", ""))[:40],
+                "reason": str(proposal.get("reason", ""))[:500],
+            }
         if story_id is not None:
             try:
                 st = self.story(int(story_id))
@@ -422,6 +572,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                 elif parts == ["api", "config"]:
                     self._json(
                         {
+                            "agent": console.agent_enabled,
                             "allow_live": console.allow_live,
                             "presets": PRESETS,
                             "spec_versions": SPEC_VERSIONS,
@@ -466,6 +617,14 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError
+                if parts == ["api", "chat"]:
+                    actor = str(body.get("actor", ""))[:90]
+                    if not re.match(r"^human:\S", actor):
+                        raise ConsoleError(HTTPStatus.BAD_REQUEST, "enter your name first")
+                    self._json(
+                        console.chat(body.get("session_id"), str(body.get("text", "")), actor)
+                    )
+                    return
                 if parts == ["api", "ask"]:
                     self._json(console.ask(str(body.get("text", ""))[:500]))
                     return
@@ -476,6 +635,10 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                         str(body.get("mode", "replay")),
                         str(body.get("spec_version", "current")),
                         int(story) if story is not None else None,
+                        started_by=str(body.get("actor", ""))[:90] or None,
+                        proposal=body.get("proposal")
+                        if isinstance(body.get("proposal"), dict)
+                        else None,
                     )
                     self._json({"run_id": rid}, HTTPStatus.CREATED)
                 elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "answer":

@@ -3,12 +3,22 @@ marked ``live``."""
 
 from __future__ import annotations
 
+import os
 import socket
 
 import pytest
 
 from stlc.config import default_rules
 from stlc.oracle import LoanState
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environ():
+    """Commands under test may load .env into os.environ; restore it after every test."""
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 @pytest.fixture(autouse=True)
