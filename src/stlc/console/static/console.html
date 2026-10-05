@@ -46,6 +46,9 @@ background:var(--chip);white-space:nowrap}
 .YELLOW,.waiting_for_human,.parked,.soft{color:var(--yellow);background:var(--yellow-bg)}
 .RED,.failed_closed,.error,.rejected,.hard{color:var(--red);background:var(--red-bg)}
 .running{color:var(--accent);background:var(--blue-bg)}
+.chip.PASS,.chip.ATTESTED,.chip.UNREACHABLE_BY_DESIGN,.chip.COVERED{color:var(--green);background:var(--green-bg)}
+.chip.PRODUCT_DEFECT,.chip.MISSING_EVIDENCE,.chip.GAP,.chip.TOOL_DISAGREEMENT{color:var(--red);background:var(--red-bg)}
+.chip.FLAKY,.chip.EVIDENCE_GAP,.chip.SPEC_OR_ORACLE_DISCREPANCY,.chip.UNDETERMINED,.chip.ATTESTATION_PENDING,.chip.OUT_OF_SCOPE{color:var(--yellow);background:var(--yellow-bg)}
 .banner{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;border:2px solid currentColor;
 border-radius:10px;padding:12px 18px;margin-bottom:16px}
 .banner b.word{font-size:40px;line-height:1}
@@ -59,6 +62,22 @@ ul{margin:6px 0;padding-left:20px}
 iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:10px;background:#fff}
 .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 @media (min-width:1000px){.grid{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+.hero{max-width:860px;margin:6vh auto 24px;text-align:left}
+.prompt{font-size:34px;font-weight:700;margin:0 0 16px;letter-spacing:-.01em}
+.composer{display:flex;gap:8px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);
+border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.composer-input{flex:1;border:0;background:transparent;resize:none;min-height:48px;font-size:18px;outline:none}
+.composer .send{margin:0}.hint{margin:8px 4px 20px;font-size:14px}
+.thread{display:flex;flex-direction:column;gap:18px}
+.turn{display:flex;flex-direction:column;gap:8px}
+.bubble{border-radius:12px;padding:10px 14px;max-width:100%}
+.bubble.user{align-self:flex-end;background:var(--blue-bg);max-width:80%}
+.bubble.agent{background:var(--panel);border:1px solid var(--line)}
+.story-title{font-size:22px;margin:4px 0 10px}
+.story-text{white-space:pre-wrap;margin-bottom:8px}
+.story h3{font-size:16px;margin:16px 0 6px}
+.card.inset{background:var(--bg);margin-top:16px}
+.focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
 .events tr.fail td{background:var(--red-bg)}
 </style>
@@ -115,44 +134,114 @@ function actor() {
   return "human:" + n;
 }
 
-// --- home -----------------------------------------------------------------------------------
+// --- home: "What would you like to test today?" ---------------------------------------------
+function runOptions(cfg) {
+  const preset = el("select", {}, cfg.presets.map(p => el("option", {value: p}, p)));
+  const spec = el("select", {}, cfg.spec_versions.map(s => el("option", {value: s}, s)));
+  const mode = el("select", {}, el("option", {value: "replay"}, "replay (recorded evidence)"),
+    el("option", {value: "live", disabled: !cfg.allow_live}, cfg.allow_live ? "live (Kane + HyperExecute)" : "live (start the console with --allow-live)"));
+  const node = el("div", {class: "row"},
+    el("div", {}, el("label", {}, "AUT bug preset"), preset),
+    el("div", {}, el("label", {}, "Spec version"), spec),
+    el("div", {}, el("label", {}, "Mode"), mode));
+  return {node, value: () => ({bugs: preset.value, spec_version: spec.value, mode: mode.value})};
+}
+
+function startButton(label, opts, extra) {
+  const msg = el("p", {class: "err"});
+  const btn = el("button", {onclick: async () => {
+    btn.disabled = true; msg.textContent = "";
+    try {
+      const r = await postJSON("/api/runs", {...opts.value(), ...(extra || {})});
+      location.hash = "#/run/" + r.run_id;
+    } catch (e) { msg.textContent = e.message; btn.disabled = false; }
+  }}, label);
+  return [btn, msg];
+}
+
+function requirementTable(rows) {
+  return el("div", {class: "scroll"}, el("table", {},
+    el("thead", {}, el("tr", {}, ["requirement", "what it says", "status", "classification", "evidence"].map(h => el("th", {}, h)))),
+    el("tbody", {}, rows.map(r => el("tr", {},
+      el("td", {}, el("b", {}, r.requirement)),
+      el("td", {}, r.text.length > 160 ? r.text.slice(0, 160) + "…" : r.text,
+        r.in_scope === false ? el("div", {class: "muted"}, "Out of scope: " + (r.scope_reason || "")) : ""),
+      el("td", {}, r.status ? chip(r.status, r.classification === "PASS" ? r.status : "plain")
+        : el("span", {class: "muted"}, "no result yet")),
+      el("td", {}, r.classification ? chip(r.classification) : "-"),
+      el("td", {}, (r.evidence || []).map(e => chip(e, "plain"))))))));
+}
+
+function storyCard(res, cfg) {
+  const s = res.story;
+  const opts = runOptions(cfg);
+  const [btn, msg] = startButton(`Test story ${s.id}`, opts, {story_id: s.id});
+  const reqs = res.requirements || [];
+  return el("div", {class: "story"},
+    el("p", {class: "muted"}, `${s.type || "Work item"} ${s.id}`, " ", s.state ? chip(s.state, "plain") : "",
+      s.url ? [" · ", el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, "Open in Azure DevOps")] : ""),
+    el("h2", {class: "story-title"}, s.title || "(untitled)"),
+    s.description ? el("div", {class: "story-text"}, s.description) : "",
+    s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
+      el("ul", {}, s.acceptance_criteria.map(a => el("li", {}, a)))] : "",
+    s.tags.length ? el("p", {}, s.tags.map(t => chip(t, "plain"))) : "",
+    el("h3", {}, "Linked BRD requirements"),
+    reqs.length ? [requirementTable(reqs),
+      el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]
+      : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
+    s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : "",
+    el("div", {class: "card inset"}, el("h3", {}, "Test this story"),
+      el("p", {class: "muted"}, "Starts a governed run (the full approved test set, with both human checkpoints) and puts this story's requirements and findings first."),
+      opts.node, btn, msg));
+}
+
 async function home() {
   const cfg = await getJSON("/api/config");
-  const preset = el("select", {id: "bugs"}, cfg.presets.map(p => el("option", {value: p}, p)));
-  const spec = el("select", {id: "spec"}, cfg.spec_versions.map(s => el("option", {value: s}, s)));
-  const mode = el("select", {id: "mode"}, el("option", {value: "replay"}, "replay (recorded evidence)"),
-    el("option", {value: "live", disabled: !cfg.allow_live}, cfg.allow_live ? "live (Kane + HyperExecute)" : "live (start the console with --allow-live)"));
-  const msg = el("p", {class: "err"});
-  const start = el("button", {onclick: async () => {
-    start.disabled = true; msg.textContent = "";
+  const thread = el("div", {class: "thread"});
+  const box = el("textarea", {class: "composer-input", rows: 2, placeholder: "I would like to test user story 169", "aria-label": "What would you like to test today?"});
+  const send = el("button", {class: "send", "aria-label": "Send"}, "Send");
+  async function ask() {
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = ""; send.disabled = true;
+    const reply = el("div", {class: "bubble agent"}, el("span", {class: "muted"}, "Looking it up in Azure DevOps…"));
+    thread.prepend(el("div", {class: "turn"}, el("div", {class: "bubble user"}, text), reply));
     try {
-      const r = await postJSON("/api/runs", {bugs: preset.value, spec_version: spec.value, mode: mode.value});
-      location.hash = "#/run/" + r.run_id;
-    } catch (e) { msg.textContent = e.message; start.disabled = false; }
-  }}, "Start run");
+      const res = await postJSON("/api/ask", {text});
+      reply.replaceChildren(res.kind === "story" ? storyCard(res, cfg) : el("p", {}, res.message));
+    } catch (e) { reply.replaceChildren(el("p", {class: "err"}, e.message)); }
+    send.disabled = false; box.focus();
+  }
+  send.addEventListener("click", ask);
+  box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
+
+  const opts = runOptions(cfg);
+  const [startBtn, startMsg] = startButton("Start run", opts);
   const tbody = el("tbody");
   app.replaceChildren(
-    el("section", {class: "card"}, el("h2", {}, "Start a run"),
-      el("div", {class: "row"},
-        el("div", {}, el("label", {for: "bugs"}, "AUT bug preset"), preset),
-        el("div", {}, el("label", {for: "spec"}, "Spec version"), spec),
-        el("div", {}, el("label", {for: "mode"}, "Mode"), mode), start),
-      el("p", {class: "muted"}, "The run stops at each human checkpoint and waits for an answer here. Replay runs use the owner's recorded decisions; live runs ask HITL-1."),
-      msg),
-    el("section", {class: "card"}, el("h2", {}, "Runs"),
+    el("section", {class: "hero"},
+      el("h1", {class: "prompt"}, "What would you like to test today?"),
+      el("div", {class: "composer"}, box, send),
+      el("p", {class: "muted hint"}, "Name a user story or work item from Azure DevOps, e.g. \"I would like to test user story 169\"."),
+      thread),
+    el("details", {class: "card"}, el("summary", {}, "Start a full run without a story"),
+      opts.node, startBtn, startMsg),
+    el("section", {class: "card"}, el("h2", {}, "Recent runs"),
       el("div", {class: "scroll"}, el("table", {},
-        el("thead", {}, el("tr", {}, ["run", "mode", "spec", "status", "verdict", "final / signed by"].map(h => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["run", "story", "mode", "spec", "status", "verdict", "final / signed by"].map(h => el("th", {}, h)))),
         tbody))));
+  box.focus();
   async function refresh() {
     const runs = await getJSON("/api/runs");
-    tbody.replaceChildren(...runs.map(r => el("tr", {},
+    tbody.replaceChildren(...runs.slice(0, 25).map(r => el("tr", {},
       el("td", {}, el("a", {href: "#/run/" + r.run_id, class: "mono"}, r.run_id)),
+      el("td", {}, r.metadata && r.metadata.story ? `${r.metadata.story.id} · ${r.metadata.story.title}` : el("span", {class: "muted"}, "-")),
       el("td", {}, r.mode || ""), el("td", {}, r.spec_version || ""),
       el("td", {}, chip(r.status)),
       el("td", {}, r.verdict ? chip(r.verdict) : "-"),
       el("td", {}, r.final ? [chip(r.final), " ", (r.signed_by || "").replace(/^human:/, "")]
         : (r.verdict ? el("span", {class: "muted"}, "not final" + (r.auto_approve ? " (auto-approved)" : "")) : "")))));
-    if (!runs.length) tbody.append(el("tr", {}, el("td", {colspan: 6, class: "muted"}, "No runs yet.")));
+    if (!runs.length) tbody.append(el("tr", {}, el("td", {colspan: 7, class: "muted"}, "No runs yet.")));
   }
   await refresh();
   timer = setInterval(() => refresh().catch(() => {}), 3000);
@@ -271,9 +360,11 @@ function checkpointCard(runId, cp, onDone) {
 // --- run view -------------------------------------------------------------------------------
 async function runView(runId) {
   const head = el("div"), cpSlot = el("div"), logSlot = el("div"), reportSlot = el("div");
+  const focusSlot = el("div");
+  let focusFor = null;
   const evBody = el("tbody");
   let lastSeq = -1, cpHash = null, reportShown = false;
-  app.replaceChildren(el("p", {}, el("a", {href: "#/"}, "← all runs")), head, cpSlot, reportSlot,
+  app.replaceChildren(el("p", {}, el("a", {href: "#/"}, "← all runs")), head, focusSlot, cpSlot, reportSlot,
     el("div", {class: "grid"},
       el("section", {class: "card"}, el("h2", {}, "Event stream (audit log)"),
         el("div", {class: "scroll"}, el("table", {class: "events"},
@@ -293,6 +384,19 @@ async function runView(runId) {
       s.error ? el("p", {class: "err"}, s.error) : "",
       el("details", {}, el("summary", {class: "muted"}, "Run metadata (presenter-only)"),
         el("pre", {class: "mono"}, JSON.stringify(s.metadata, null, 2))));
+    if (s.metadata && s.metadata.story && focusFor !== s.status) {
+      focusFor = s.status;
+      const f = await getJSON(`/api/runs/${runId}/focus`);
+      const st = f.story;
+      focusSlot.replaceChildren(el("section", {class: "card focus"},
+        el("p", {class: "muted"}, `Testing ${st.type || "work item"} ${st.id} from Azure DevOps`,
+          st.url ? [" · ", el("a", {href: st.url, target: "_blank", rel: "noopener noreferrer"}, "open")] : ""),
+        el("h2", {}, st.title),
+        f.requirements.length ? requirementTable(f.requirements) : el("p", {class: "err"}, "The story names no BRD requirement."),
+        f.findings.length ? [el("h3", {}, `Findings on this story's requirements (${f.findings.length})`),
+          el("ul", {}, f.findings.slice(0, 20).map(x => el("li", {}, chip(x.classification), " ", x.scenario_id, " ", x.reason)))]
+          : (TERMINAL.has(s.status) ? el("p", {class: "muted"}, "No findings on this story's requirements.") : "")));
+    }
     const cp = s.checkpoint;
     if (!cp) { cpSlot.replaceChildren(); cpHash = null; }
     else if (cp.payload_hash !== cpHash) {

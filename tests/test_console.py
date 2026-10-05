@@ -58,6 +58,24 @@ class Client:
         raise AssertionError(f"timed out; last state {s['status']}")
 
 
+class FakeStories:
+    """Stands in for Azure DevOps (synthetic story)."""
+
+    def get(self, work_item_id, known_ids=None):
+        from stlc.stories.ado import Story, StoryNotFound
+
+        if work_item_id != 169:
+            raise StoryNotFound(f"work item {work_item_id} not found")
+        return Story(
+            id=169,
+            type="User Story",
+            title="Cash advance receipt",
+            state="Active",
+            acceptance_criteria=["New balance shown (AC-02)"],
+            requirements=["AC-02", "FR-S5"],
+        )
+
+
 def _console(tmp_path: Path, **kw) -> Console:
     shutil.copy(DEMO_DECISIONS, tmp_path / "decisions.yaml")
     if not (tmp_path / "reg.json").exists():
@@ -66,6 +84,7 @@ def _console(tmp_path: Path, **kw) -> Console:
         tmp_path / "runs",
         registry_path=tmp_path / "reg.json",
         replay_decisions=tmp_path / "decisions.yaml",
+        stories=kw.pop("stories", FakeStories()),
         **kw,
     )
 
@@ -228,3 +247,77 @@ def test_resuming_a_live_run_reapplies_its_preset_under_the_controller(tmp_path,
     out = launch_mod.relaunch("run-x", gate=None, runs_root=tmp_path, log=lambda m: None)
     assert out == "resumed-under-controller"
     assert calls == [("https://aut.example", "demo-red")]
+
+
+def test_ask_for_a_story_then_test_it(tmp_path):
+    c = Client(_console(tmp_path))
+    try:
+        assert c.post("/api/ask", {"text": "what's up"})[1]["kind"] == "help"
+        assert c.post("/api/ask", {"text": "test story 7"})[0] == 404
+
+        status, res = c.post("/api/ask", {"text": "I would like to test USER STORY 169"})
+        assert status == 200 and res["kind"] == "story"
+        assert res["story"]["title"] == "Cash advance receipt"
+        assert [r["requirement"] for r in res["requirements"]] == ["AC-02", "FR-S5"]
+        assert res["latest_run"] is None and res["requirements"][0]["status"] is None
+
+        rid = c.post("/api/runs", {"bugs": "demo-red", "mode": "replay", "story_id": 169})[1][
+            "run_id"
+        ]
+        s = c.wait(rid, _at("review"))
+        assert s["metadata"]["story"]["id"] == 169
+        assert s["metadata"]["story"]["requirements"] == ["AC-02", "FR-S5"]
+        c.post(
+            f"/api/runs/{rid}/answer",
+            {
+                "payload_hash": s["checkpoint"]["payload_hash"],
+                "answer": {"decision": "approve", "actor": HUMAN},
+            },
+        )
+        s = c.wait(rid, _at("signoff"))
+        c.post(
+            f"/api/runs/{rid}/answer",
+            {
+                "payload_hash": s["checkpoint"]["payload_hash"],
+                "answer": {"decision": "sign", "actor": HUMAN},
+            },
+        )
+        c.wait(rid, lambda s: s["status"] == "complete")
+
+        focus = c.get(f"/api/runs/{rid}/focus")
+        rows = {r["requirement"]: r for r in focus["requirements"]}
+        assert rows["AC-02"]["classification"] == "PRODUCT_DEFECT"  # B08 on the receipt
+        assert focus["findings"] and all(
+            {"AC-02", "FR-S5"} & set(f["requirements"]) for f in focus["findings"]
+        )
+        # asking again now shows the requirement status from that completed run
+        again = c.post("/api/ask", {"text": "story 169"})[1]
+        assert again["latest_run"] == rid
+        assert again["requirements"][0]["status"] == "COVERED"
+    finally:
+        c.close()
+
+
+def test_ado_not_configured_is_reported(tmp_path, monkeypatch):
+    for k in ("ADO_ORG_URL", "ADO_PROJECT", "ADO_PAT"):
+        monkeypatch.delenv(k, raising=False)
+    c = Client(_console(tmp_path, stories=None))
+    try:
+        status, body = c.post("/api/ask", {"text": "test story 169"})
+        assert status == 503 and "ADO_PAT" in body["error"]
+    finally:
+        c.close()
+
+
+def test_console_page_script_parses(tmp_path):
+    """The page is hand-written JS with no build step: a syntax error blanks the console."""
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    html = (Path(__file__).parents[1] / "src/stlc/console/static/console.html").read_text("utf-8")
+    script = tmp_path / "console.js"
+    script.write_text(html.split("<script>")[1].split("</script>")[0], encoding="utf-8")
+    result = subprocess.run([node, "--check", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

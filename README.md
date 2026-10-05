@@ -162,7 +162,20 @@ This prints:
 stlc console                 # http://127.0.0.1:8765/  (add --allow-live for live runs)
 ```
 
-The console lets you:
+It opens on **"What would you like to test today?"**. Type something like *"I would like to test
+user story 169"*, and the console:
+
+1. fetches that work item from Azure DevOps (set `ADO_ORG_URL`, `ADO_PROJECT`, `ADO_PAT` in `.env`;
+   the PAT needs Work Items: Read);
+2. shows its title, description, acceptance criteria and tags, and the BRD requirements it names
+   (e.g. `AC-02` in an acceptance criterion or a tag), with each one's status from the latest run;
+3. offers **Test this story**: a governed run that puts that story's requirements and findings first.
+
+The box understands requests for a story or work item by number. It is a fixed pattern match,
+not an LLM, so anything else gets a hint back. Person fields (assigned to, created by) are never
+fetched into the console, and a story that names no BRD requirement is flagged as untraceable.
+
+The console also lets you:
 
 - start a run and follow its event stream (the hash-chained audit log) as it happens;
 - answer HITL-1, HITL-2a (approve, edit as JSON, or reject) and HITL-2b (sign or override,

@@ -33,6 +33,14 @@ from stlc.config import REPO_ROOT
 from stlc.demo.launch import launch, relaunch
 from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
 from stlc.runner import RUNS_ROOT, RunConfig, new_run_id
+from stlc.stories.ado import (
+    AdoStories,
+    Story,
+    StoryError,
+    StoryNotConfigured,
+    StoryNotFound,
+    parse_request,
+)
 
 STATIC = Path(__file__).parent / "static"
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
@@ -75,6 +83,7 @@ class Console:
         registry_path: Path | None = None,
         replay_decisions: Path = DEMO_DECISIONS,
         live_decisions: Path = DECISIONS_PATH,
+        stories: Any = None,  # an AdoStories-like source; from .env on first use
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -84,6 +93,9 @@ class Console:
         self.live_decisions = live_decisions
         self.handles: dict[str, Handle] = {}
         self._lock = threading.Lock()
+        self._stories = stories
+        self._story_cache: dict[int, Story] = {}
+        self._known_ids: set[str] | None = None
 
     # --- reading -------------------------------------------------------------------------
 
@@ -193,6 +205,98 @@ class Console:
             raise ConsoleError(HTTPStatus.NOT_FOUND, "no report yet")
         return path
 
+    # --- stories ("What would you like to test today?") ----------------------------------
+
+    def _brd_ids(self) -> set[str]:
+        if self._known_ids is None:
+            from stlc.brd import ingest
+
+            self._known_ids = set(ingest("current").ids())
+        return self._known_ids
+
+    def _latest_bundle(self) -> tuple[str, dict[str, Any]] | None:
+        """The newest completed run on the current spec: the RTM a story is shown against."""
+        best = None
+        for b in self.runs_root.glob("*/bundle.json"):
+            data = _read_json(b)
+            run = (data or {}).get("run") or {}
+            brd = run.get("brd") or {}
+            if run.get("status") != "complete" or brd.get("spec_version") == "pre_correction":
+                continue
+            if best is None or b.stat().st_mtime > best[0]:
+                best = (b.stat().st_mtime, run["run_id"], data)
+        return (best[1], best[2]) if best else None
+
+    def story(self, work_item_id: int) -> Story:
+        if work_item_id not in self._story_cache:
+            if self._stories is None:
+                self._stories = AdoStories.from_env()
+            self._story_cache[work_item_id] = self._stories.get(work_item_id, self._brd_ids())
+        return self._story_cache[work_item_id]
+
+    def requirement_rows(self, ids: list[str], bundle: dict[str, Any] | None) -> list[dict]:
+        from stlc.brd import ingest
+
+        rows = {r["requirement"]: r for r in ((bundle or {}).get("rtm") or {}).get("rows", [])}
+        reqs = ingest("current").requirements
+        out = []
+        for rid in ids:
+            r = rows.get(rid, {})
+            req = reqs.get(rid)
+            out.append(
+                {
+                    "requirement": rid,
+                    "text": req.text if req else "",
+                    "in_scope": req.in_scope if req else None,
+                    "scope_reason": req.out_of_scope_reason if req else None,
+                    "status": r.get("status"),
+                    "classification": r.get("classification"),
+                    "evidence": r.get("evidence", []),
+                    "scenarios": r.get("scenarios", []),
+                    "kane": r.get("kane"),
+                    "api": r.get("api"),
+                }
+            )
+        return out
+
+    def ask(self, text: str) -> dict[str, Any]:
+        wid = parse_request(text)
+        if wid is None:
+            return {
+                "kind": "help",
+                "message": "I can pull a user story from Azure DevOps and test it. Try "
+                "'I would like to test user story 169', 'story #169' or just '169'.",
+            }
+        try:
+            story = self.story(wid)
+        except StoryNotConfigured as exc:
+            raise ConsoleError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
+        except StoryNotFound as exc:
+            raise ConsoleError(HTTPStatus.NOT_FOUND, str(exc)) from exc
+        except StoryError as exc:
+            raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+        latest = self._latest_bundle()
+        return {
+            "kind": "story",
+            "story": story.model_dump(),
+            "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
+            "latest_run": latest[0] if latest else None,
+        }
+
+    def focus(self, run_id: str) -> dict[str, Any]:
+        d = self._dir(run_id)
+        story = ((_read_json(d / "run.json") or {}).get("metadata") or {}).get("story")
+        if not story:
+            return {"story": None}
+        bundle = _read_json(d / "bundle.json")
+        ids = set(story.get("requirements", []))
+        findings = [f for f in (bundle or {}).get("findings") or [] if ids & set(f["requirements"])]
+        return {
+            "story": story,
+            "requirements": self.requirement_rows(story.get("requirements", []), bundle),
+            "findings": findings,
+        }
+
     # --- acting --------------------------------------------------------------------------
 
     def _drive(self, run_id: str, handle: Handle, fn) -> None:
@@ -206,7 +310,9 @@ class Console:
         handle.thread = threading.Thread(target=body, name=f"run-{run_id}", daemon=True)
         handle.thread.start()
 
-    def start_run(self, bugs: str, mode: str, spec_version: str) -> str:
+    def start_run(
+        self, bugs: str, mode: str, spec_version: str, story_id: int | None = None
+    ) -> str:
         if bugs not in PRESETS or spec_version not in SPEC_VERSIONS:
             raise ConsoleError(HTTPStatus.BAD_REQUEST, "unknown preset or spec version")
         if mode not in ("replay", "live"):
@@ -215,6 +321,21 @@ class Console:
             raise ConsoleError(
                 HTTPStatus.BAD_REQUEST, "live runs are off: start the console with --allow-live"
             )
+        metadata: dict[str, Any] = {"aut_bug_preset": bugs, "mode": mode, "channel": "web-console"}
+        if story_id is not None:
+            try:
+                st = self.story(int(story_id))
+            except StoryError as exc:
+                raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+            # presenter-only focus: the governed run itself covers the whole approved set
+            metadata["story"] = {
+                "source": "azure-devops",
+                "id": st.id,
+                "type": st.type,
+                "title": st.title,
+                "url": st.url,
+                "requirements": st.requirements,
+            }
         run_id = new_run_id()
         cfg = RunConfig(
             run_id=run_id,
@@ -222,7 +343,7 @@ class Console:
             spec_version=spec_version,
             fixture_set=bugs if mode == "replay" else None,
             decisions_path=str(self.replay_decisions if mode == "replay" else self.live_decisions),
-            metadata={"aut_bug_preset": bugs, "mode": mode, "channel": "web-console"},
+            metadata=metadata,
             **({"registry_path": str(self.registry_path)} if self.registry_path else {}),
         )
         handle = Handle(WebHumanGate(self.runs_root / run_id, self.wait_timeout_s))
@@ -310,6 +431,8 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     self._json(console.runs())
                 elif len(parts) == 3 and parts[:2] == ["api", "runs"]:
                     self._json(console.state(parts[2]))
+                elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "focus":
+                    self._json(console.focus(parts[2]))
                 elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "events":
                     after = int(parse_qs(url.query).get("after", ["-1"])[0])
                     self._json(console.events(parts[2], after))
@@ -343,11 +466,16 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError
+                if parts == ["api", "ask"]:
+                    self._json(console.ask(str(body.get("text", ""))[:500]))
+                    return
                 if parts == ["api", "runs"]:
+                    story = body.get("story_id")
                     rid = console.start_run(
                         str(body.get("bugs", "none")),
                         str(body.get("mode", "replay")),
                         str(body.get("spec_version", "current")),
+                        int(story) if story is not None else None,
                     )
                     self._json({"run_id": rid}, HTTPStatus.CREATED)
                 elif len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "answer":
