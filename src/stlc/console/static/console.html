@@ -467,6 +467,24 @@ function questionForm(p, form) {
   };
 }
 
+function gateTable(dims) {
+  return el("div", {class: "scroll"}, el("table", {}, el("tbody", {}, (dims || []).map(d => el("tr", {},
+    el("td", {}, d.name.replaceAll("_", " ")), el("td", {}, chip(d.status)),
+    el("td", {}, d.reasons.join(" ") || el("span", {class: "muted"}, "clears")))))));
+}
+
+function readinessPanel(r, returned) {
+  if (!r) return "";
+  const after = (r.not_judged || []).map(n => n.replaceAll("_", " ")).join(", ");
+  return el("div", {class: "card inset readiness"},
+    el("h3", {}, "Readiness before execution ", chip(r.verdict)),
+    returned ? el("p", {class: "err"}, "Sent back: the set you approved has new hard blocker(s), so nothing was executed. Fix it here or reject it; approving it unchanged ends the run without executing.") : "",
+    el("p", {class: "muted"}, `The best verdict this ${r.stage === "plan" ? "proposed" : "approved"} set can get, from the same rules as the final gate. ` +
+      (r.hard_blockers.length ? "A hard blocker means the run will not execute." : "") +
+      (after ? ` Judged only after execution: ${after}.` : "")),
+    gateTable(r.dimensions));
+}
+
 function reviewForm(p, form) {
   const counts = {};
   for (const c of p.cases) counts[c.origin] = (counts[c.origin] || 0) + 1;
@@ -477,7 +495,7 @@ function reviewForm(p, form) {
   const editWrap = el("div", {hidden: true}, el("label", {}, "Edited test set and parameter model (both versions and a diff are stored)"), editBox);
   const choice = radios("decision", [["approve", "Approve"], ["edit", "Edit"], ["reject", "Reject"]], null);
   choice.addEventListener("change", () => { editWrap.hidden = picked(form, "decision") !== "edit"; });
-  form.append(el("p", {}, p.summary),
+  form.append(readinessPanel(p.readiness, p.returned), el("p", {}, p.summary),
     el("ul", {}, Object.entries(counts).map(([k, n]) => el("li", {}, `${n} ${k} case(s)`)), cov.map(c => el("li", {}, c))),
     el("details", {}, el("summary", {}, "Parameter model"),
       el("pre", {class: "mono"}, JSON.stringify(p.model_parameters, null, 2))),
@@ -499,10 +517,7 @@ function reviewForm(p, form) {
 
 function signoffForm(p, form) {
   const g = p.gate || {};
-  form.append(el("p", {}, "Proposed verdict ", chip(p.verdict)),
-    el("table", {}, el("tbody", {}, (g.dimensions || []).map(d => el("tr", {},
-      el("td", {}, d.name.replaceAll("_", " ")), el("td", {}, chip(d.status)),
-      el("td", {}, d.reasons.join(" ") || el("span", {class: "muted"}, "clears")))))));
+  form.append(el("p", {}, "Proposed verdict ", chip(p.verdict)), gateTable(g.dimensions));
   if ((p.spec_issues || []).length) form.append(el("p", {}, el("b", {}, "Spec issues for you to decide:")),
     el("ul", {}, p.spec_issues.map(f => el("li", {}, f.reason))));
   const attest = (p.attestation_required || []).map(rid => {
@@ -651,7 +666,7 @@ function archDiagram() {
     ["det", "Understand", ["ingest BRD snapshot", "analyse (LLM: gaps,", "testability)"]],
     ["hum", "Clarify · HITL-1", ["human answers", "spec questions", "(kept in decisions)"]],
     ["llm", "Design", ["LLM proposes inputs", "checks + coverage", "+ gap fill (code)"]],
-    ["hum", "Approve · HITL-2a", ["approve, edit or", "reject the test set"]],
+    ["hum", "Approve · HITL-2a", ["readiness gate before", "and after approval;", "human approves set"]],
     ["det", "Execute", ["oracle computes", "expected values;", "run API + UI"]],
     ["det", "Judge", ["reconcile, classify", "RTM, confidence", "gate (gating.yaml)"]],
     ["hum", "Sign · HITL-2b", ["verdict is final", "only when a named", "human signs"]],
@@ -690,7 +705,8 @@ function archDiagram() {
 
 function flowStrip() {
   const nodes = [["ingest_brd", "det"], ["analyse", "llm"], ["hitl_1", "hum"], ["design", "llm"], ["generation_checks", "det"],
-    ["coverage_analysis", "det"], ["gap_fill", "det"], ["hitl_2a", "hum"], ["build_scenarios", "det"], ["execute", "ext"],
+    ["coverage_analysis", "det"], ["gap_fill", "det"], ["plan_readiness", "det"], ["hitl_2a", "hum"], ["build_scenarios", "det"],
+    ["readiness_gate", "det"], ["execute", "ext"],
     ["reconcile", "det"], ["classify_failures", "det"], ["build_rtm", "det"], ["confidence_gate", "det"], ["verdict", "det"],
     ["hitl_2b", "hum"], ["publish_report", "det"]];
   const out = [];
@@ -706,6 +722,7 @@ function architecturePage() {
     ["No LLM in the verdict", "Findings (findings.py), the RTM and the confidence gate (gating.yaml) are code. The LLM drafts defect prose at most, and the verdict never depends on it."],
     ["No LLM-authored expected values", "The design schema has no field for them (extra=\"forbid\"). Expected values come only from the oracle, in build_scenarios."],
     ["A human is accountable", "HITL-1, HITL-2a and HITL-2b. An answer counts only for the checkpoint whose payload hash it names, from the signed-in user. Auto-approve is never final."],
+    ["Judge before executing", "The readiness gate checks the plan before HITL-2a and again on the approved set, using the same gating.yaml as the final gate. It checks planned coverage per requirement, orphan scenarios, combinatorial coverage, cases the oracle can't determine, and pending attestations. A hard blocker never executes (D21)."],
     ["Fail closed", "Missing evidence is never a pass, and an unlisted gate trigger counts as hard. With nobody signed in, GATE is read-only."],
     ["Everything is on the record", "Each run and each chat session has an append-only, hash-chained audit log (stlc audit verify)."],
     ["The AUT is never modified", "Only the demo controller (demo/) touches the bug-control API, under a lock, and it refuses flags it didn't set."],
@@ -719,7 +736,7 @@ function architecturePage() {
       el("div", {class: "scroll"}, archDiagram())),
     el("section", {class: "card"},
       el("h2", {}, "The pipeline, node by node"),
-      el("p", {class: "muted"}, "Each step either succeeds or routes the run to publish_report as failed closed. generation_checks sends a failed design back to design, and coverage_analysis ↔ gap_fill loop a bounded number of times until coverage is complete. hitl_1, hitl_2a and hitl_2b pause the run until a person answers in the console (a run parks after 90 minutes and resumes on answer)."),
+      el("p", {class: "muted"}, "Each step either succeeds or routes the run to publish_report as failed closed. generation_checks sends a failed design back to design, and coverage_analysis ↔ gap_fill loop a bounded number of times until coverage is complete. plan_readiness and readiness_gate apply the confidence gate's rules to the plan, once before HITL-2a and again on the approved set, so a gap is fixed before anything runs. A hard blocker never executes, and an edit that introduces one goes back to HITL-2a. hitl_1, hitl_2a and hitl_2b pause the run until a person answers in the console (a run parks after 90 minutes and resumes on answer)."),
       flowStrip()),
     el("section", {class: "card"},
       el("h2", {}, "Where each rule is enforced"),

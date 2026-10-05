@@ -95,8 +95,10 @@ def test_event_stream_covers_every_node(tmp_path):
         "generation_checks",
         "coverage_analysis",
         "gap_fill",
+        "plan_readiness",
         "hitl_2a",
         "build_scenarios",
+        "readiness_gate",
         "execute",
         "reconcile",
         "confidence_gate",
@@ -223,3 +225,38 @@ def test_run_ids_are_never_reused(tmp_path, run_id):
     start(_cfg(tmp_path, run_id), AutoApproveGate(), runs_root=tmp_path / "runs")
     with pytest.raises(FileExistsError):
         start(_cfg(tmp_path, run_id), AutoApproveGate(), runs_root=tmp_path / "runs")
+
+
+def test_an_edit_that_breaks_readiness_goes_back_then_never_executes(tmp_path):
+    # D21: the human empties the test set; the readiness gate sends it back instead of
+    # executing, and re-approving the same blocked set fails closed before execution.
+    answers = iter(
+        [
+            {"decision": "edit", "actor": HUMAN, "reason": "drop all", "cases": []},
+            {"decision": "approve", "actor": HUMAN},
+        ]
+    )
+    payloads = []
+
+    def review(payload):
+        payloads.append(payload)
+        ans = next(answers)
+        return {**ans, "model_parameters": payload["model_parameters"]}
+
+    out = start(_cfg(tmp_path, "r10"), ScriptedGate(review=review), runs_root=tmp_path / "runs")
+    assert out.status == "failed_closed" and out.verdict is None
+    first, second = payloads
+    assert first["returned"] is False and first["readiness"]["stage"] == "plan"
+    assert first["readiness"]["hard_blockers"] == []
+    assert second["returned"] is True and second["cases"] == []
+    assert "Sent back" in second["summary"]
+    assert "requirement_without_evidence" in second["readiness"]["hard_blockers"]
+
+    steps = {r.step for r in _events(out) if r.event == "node_started"}
+    assert "execute" not in steps  # a hard plan blocker never executes
+    bundle = json.loads(Path(out.bundle).read_text("utf-8"))
+    assert bundle["readiness"]["returns"] == 1
+    assert "readiness gate" in bundle["run"]["halt_reason"]
+    hitl = Path(out.run_dir) / "hitl"
+    assert (hitl / "2a_approved.json").exists() and (hitl / "2a_return1_approved.json").exists()
+    assert verify(Path(out.run_dir) / "audit.jsonl").ok

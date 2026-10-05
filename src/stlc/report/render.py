@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-BUNDLE_SCHEMA_VERSION = 2
+BUNDLE_SCHEMA_VERSION = 3
 
 CSS = """
 :root{--bg:#fbfbfa;--panel:#fff;--fg:#17191c;--muted:#5b6169;--line:#d9dcdf;
@@ -187,6 +187,39 @@ def _gate(bundle: dict) -> str:
         "</p>"
     )
     return head + _table(["dimension", "status", "triggers", "reasons"], rows)
+
+
+def _readiness(bundle: dict) -> str:
+    r = bundle.get("readiness") or {}
+    plan, approved = r.get("plan"), r.get("approved")
+    if not (plan or approved):
+        return (
+            "<p class=muted>No readiness check ran (this run predates D21 or stopped earlier).</p>"
+        )
+    shown = approved or plan
+    head = (
+        "<p>The confidence gate's rules, applied to the plan before anything ran. Each verdict "
+        "is a ceiling: the best the run could get. Proposed set "
+        + (_chip(plan["verdict"]) if plan else "<span class=muted>-</span>")
+        + " · approved set "
+        + (_chip(approved["verdict"]) if approved else "<span class=muted>not reached</span>")
+        + (f" · sent back to HITL-2a {_e(r['returns'])} time(s)" if r.get("returns") else "")
+        + "</p>"
+    )
+    rows = [
+        [
+            _e(d["name"].replace("_", " ")),
+            _chip(d["status"]),
+            "<br>".join(_e(x) for x in d["reasons"]) or "<span class=muted>clears</span>",
+        ]
+        for d in shown.get("dimensions", [])
+    ]
+    after = ", ".join(n.replace("_", " ") for n in shown.get("not_judged", []))
+    return (
+        head
+        + _table(["dimension", "status", "reasons"], rows)
+        + (f"<p class=muted>Judged only after execution: {_e(after)}.</p>" if after else "")
+    )
 
 
 def _ui_cell(ui: dict[str, str], oracle: str | None) -> str:
@@ -530,6 +563,7 @@ def render_html(bundle: dict[str, Any]) -> str:
     title = f"Release confidence · {run['run_id']}"
     sections = [
         ("Gate", _gate(bundle)),
+        ("Readiness before execution", _readiness(bundle)),
         ("Findings", _findings(bundle)),
         ("Requirements traceability", _rtm(bundle)),
         ("Combinatorial coverage", _coverage(bundle)),

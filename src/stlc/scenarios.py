@@ -76,7 +76,7 @@ class ScenarioRegistry:
     """Append-only key -> SC-### mapping persisted as JSON."""
 
     def __init__(self, path: Path = REGISTRY_PATH):
-        self.path = Path(path)
+        self.path: Path | None = Path(path)
         self.ids: dict[str, str] = {}
         if self.path.exists():
             self.ids = json.loads(self.path.read_text(encoding="utf-8"))["ids"]
@@ -86,7 +86,16 @@ class ScenarioRegistry:
             self.ids[key] = f"SC-{len(self.ids) + 1:03d}"
         return self.ids[key]
 
+    def scratch(self) -> ScenarioRegistry:
+        """A throwaway copy for previews (D21): new keys get IDs here, never in the
+        append-only registry, so a case a human later deletes never takes an SC-### for good."""
+        copy = ScenarioRegistry.__new__(ScenarioRegistry)
+        copy.path, copy.ids = None, dict(self.ids)
+        return copy
+
     def save(self) -> None:
+        if self.path is None:
+            raise RuntimeError("a scratch registry is never saved")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         body = {"note": "append-only; never edit or renumber", "ids": self.ids}
         self.path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")

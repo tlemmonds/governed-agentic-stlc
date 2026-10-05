@@ -62,10 +62,13 @@ class PipelineState(BaseModel):
     gap_loops: int = 0
     coverage: dict[str, dict[str, Any]] = Field(default_factory=dict)  # "t2"/"t3" -> before/after
 
+    readiness_plan: GateResult | None = None  # D21: judged on the proposed set
     review: dict[str, Any] | None = None
     approved: list[ProposedCase] = Field(default_factory=list)
 
     scenarios: list[Scenario] = Field(default_factory=list)
+    readiness: GateResult | None = None  # D21: judged on the approved set
+    readiness_returns: int = 0  # times the approved set went back to HITL-2a
     observations: list[Observation] = Field(default_factory=list)
     reconciliation: list[Reconciliation] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)

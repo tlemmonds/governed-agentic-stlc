@@ -28,8 +28,8 @@ A LangGraph state machine is the only router; agents never call each other.
 
 ```text
 ingest_brd → analyse → hitl_1 → design → generation_checks
-  → coverage_analysis ⇄ gap_fill → hitl_2a
-  → build_scenarios → execute (API ∥ UI) → reconcile
+  → coverage_analysis ⇄ gap_fill → plan_readiness → hitl_2a
+  → build_scenarios → readiness_gate → execute (API ∥ UI) → reconcile
   → classify_failures → build_rtm → confidence_gate → verdict
   → hitl_2b → publish_report
 ```
@@ -40,7 +40,7 @@ ingest_brd → analyse → hitl_1 → design → generation_checks
 | Oracle | Underwriting and money math as pure `Decimal` functions | `src/stlc/oracle/`, `config/rules.yaml` |
 | Design | LLM proposes parameter assignments (no expected values); checked, then gap-filled to t-way coverage | `src/stlc/agents/`, `src/stlc/coverage/` |
 | Execution | API matrix and Kane-authored UI flows on HyperExecute (Chrome + WebKit), or recorded replay | `src/stlc/execution/` |
-| Confidence | Reconcile UI = API = oracle, classify, RTM, gate | `reconcile.py`, `findings.py`, `rtm.py`, `gating.py` |
+| Confidence | Readiness gate on the plan before execution (D21); then reconcile UI = API = oracle, classify, RTM, gate | `reconcile.py`, `findings.py`, `rtm.py`, `gating.py` |
 | Governance | HITL gates, decisions file, attestations, audit log, report | `hitl.py`, `audit.py`, `src/stlc/report/` |
 
 **The verdict.** The gate evaluates each dimension separately (requirement coverage, attestation,
@@ -253,7 +253,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D20) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D21) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 

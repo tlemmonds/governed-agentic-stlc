@@ -5,6 +5,9 @@ Evidence types: ``API`` and ``UI`` (usable observations from a linked scenario),
 cannot fire under the published constants; never a UI coverage gap) and ``ATTESTATION`` (a
 named human's statement, D8). Orphan requirements and orphan scenarios are integrity
 failures, not warnings.
+
+``planned=True`` builds the same matrix before execution (D21): a requirement with a linked
+scenario is PLANNED instead of GAP, so only requirements nothing will test stay GAP.
 """
 
 from __future__ import annotations
@@ -24,7 +27,13 @@ from stlc.scenarios import Scenario
 
 EvidenceType = Literal["UI", "API", "ENGINE_UNIT", "UNREACHABLE_BY_DESIGN", "ATTESTATION"]
 RowStatus = Literal[
-    "COVERED", "GAP", "UNREACHABLE_BY_DESIGN", "ATTESTED", "ATTESTATION_PENDING", "OUT_OF_SCOPE"
+    "COVERED",
+    "PLANNED",
+    "GAP",
+    "UNREACHABLE_BY_DESIGN",
+    "ATTESTED",
+    "ATTESTATION_PENDING",
+    "OUT_OF_SCOPE",
 ]
 
 
@@ -81,6 +90,8 @@ def build_rtm(
     review: dict[str, Any] | None,
     attestations: dict[str, Attestation],
     critical: set[str],
+    *,
+    planned: bool = False,
 ) -> Rtm:
     rec_by = {r.scenario_id: r for r in recs}
     obs_by: dict[str, list[Observation]] = {}
@@ -174,6 +185,9 @@ def build_rtm(
             row.reasons.append(f"{ev.rule} cannot fire: {ev.argument}")
         elif evidence:
             row.status = "COVERED"
+        elif planned and any(s.tiers for s in linked):
+            row.status = "PLANNED"
+            row.reasons.append("planned: " + ", ".join(s.id for s in linked))
         else:
             row.status = "GAP"
             row.reasons.append(

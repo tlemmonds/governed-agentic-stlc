@@ -32,7 +32,14 @@ from stlc.coverage.model import ParameterModel, load_model
 from stlc.execution.backend import ExecutionBackend
 from stlc.execution.reconcile import reconcile as reconcile_all
 from stlc.findings import classify
-from stlc.gating import GateResult, critical_ids, evaluate, load_gating, target_strength
+from stlc.gating import (
+    GateResult,
+    critical_ids,
+    evaluate,
+    load_gating,
+    readiness,
+    target_strength,
+)
 from stlc.generation_checks import MAX_ATTEMPTS, check_design
 from stlc.hitl import (
     Attestation,
@@ -56,6 +63,7 @@ from stlc.scenarios import ScenarioRegistry, build_scenarios
 from stlc.state import BrdRef, PipelineState, ProposedCase
 
 MAX_GAP_LOOPS = 3
+MAX_READINESS_RETURNS = 2  # D21: then a still-blocked plan fails closed
 
 
 @dataclass
@@ -334,6 +342,52 @@ def gap_fill(state: PipelineState, deps: Deps) -> dict:
     return {"proposed": [*state.proposed, *added], "gap_loops": loops}
 
 
+def _standing(deps: Deps) -> dict[str, Attestation]:
+    scope = load_scope()
+    return {rid: a for rid, a in deps.decisions.attestations().items() if rid in scope.attestation}
+
+
+def _planned(state: PipelineState, deps: Deps, scenarios: list) -> Rtm:
+    _, critical = _gating_inputs(state)
+    return make_rtm(
+        _brd(state),
+        load_scope(),
+        _rules(state),
+        scenarios,
+        [],
+        [],
+        [],
+        state.coverage,
+        state.model.requirements if state.model else (),
+        state.review,
+        _standing(deps),
+        critical,
+        planned=True,
+    )
+
+
+@node("plan_readiness")
+def plan_readiness(state: PipelineState, deps: Deps) -> dict:
+    """D21: judge the proposed plan before a human approves it or anything runs. The oracle
+    runs on a scratch registry, so previewed cases never take a permanent SC-### ID."""
+    cases = [(p.case, p.covers, p.origin) for p in state.proposed]
+    preview = build_scenarios(cases, _brd(state), _rules(state), deps.registry.scratch())
+    gating, _ = _gating_inputs(state)
+    result = readiness(
+        _planned(state, deps, preview),
+        preview,
+        state.coverage,
+        None,
+        state.check_reports,
+        gating,
+        "plan",
+    )
+    deps.audit.append(
+        "plan_readiness", "system", event="gate_result", detail=result.model_dump(mode="json")
+    )
+    return {"readiness_plan": result}
+
+
 def _write(path: Path, text: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -343,6 +397,8 @@ def _write(path: Path, text: str) -> str:
 @node("hitl_2a")
 def hitl_2a(state: PipelineState, deps: Deps) -> dict:
     proposed = [p.model_dump() for p in state.proposed]
+    returned = bool(state.readiness_returns and state.readiness)
+    base = list(state.approved) if returned else list(state.proposed)  # what "approve" approves
     params = {k: list(v) for k, v in state.model.parameters.items()}
     cov = "; ".join(
         f"{k}: {v['before']['covered']}/{v['before']['total']} -> "
@@ -353,25 +409,37 @@ def hitl_2a(state: PipelineState, deps: Deps) -> dict:
         f"{len(proposed)} cases ({sum(p['origin'] == 'design' for p in proposed)} designed, "
         f"{sum(p['origin'] == 'gap_fill' for p in proposed)} gap-fill). Coverage {cov}."
     )
-    ans = ReviewAnswer.model_validate(
-        interrupt(
-            {
-                "kind": "review",
-                "summary": summary,
-                "cases": proposed,
-                "model_parameters": params,
-                "coverage": state.coverage,
-            }
+    ready = state.readiness if returned else state.readiness_plan
+    if ready:
+        summary += (
+            f" Readiness before execution: {ready.verdict} (the best verdict this plan can get)"
+            + (f"; blocked by {', '.join(ready.hard_blockers)}" if ready.hard_blockers else "")
+            + "."
         )
-    )
+    if returned:
+        summary = (
+            "Sent back: the approved set has new hard blocker(s) "
+            f"({', '.join(state.readiness.hard_blockers)}), so it was not executed. " + summary
+        )
+    payload: dict[str, Any] = {
+        "kind": "review",
+        "summary": summary,
+        "cases": [p.model_dump() for p in base],
+        "model_parameters": params,
+        "coverage": state.coverage,
+        "readiness": ready.model_dump(mode="json") if ready else None,
+        "returned": returned,
+    }
+    ans = ReviewAnswer.model_validate(interrupt(payload))
     hitl_dir = deps.run_dir / "hitl"
+    tag = f"2a_return{state.readiness_returns}" if returned else "2a"
     review: dict[str, Any] = {
         "decision": ans.decision,
         "actor": ans.actor,
         "human": is_human(ans.actor),
         "reason": ans.reason,
         "at": now(),
-        "proposed_path": _write(hitl_dir / "2a_proposed.json", json.dumps(proposed, indent=2)),
+        "proposed_path": _write(hitl_dir / f"{tag}_proposed.json", json.dumps(proposed, indent=2)),
         "proposed_hash": sha256_json(proposed),
     }
     update: dict[str, Any] = {}
@@ -382,7 +450,7 @@ def hitl_2a(state: PipelineState, deps: Deps) -> dict:
         }
         approved_cases, model = [], state.model
     elif ans.decision == "approve":
-        approved_cases, model = list(state.proposed), state.model
+        approved_cases, model = base, state.model
     else:
         new_params = ans.model_parameters or params
         model = ParameterModel(
@@ -404,21 +472,23 @@ def hitl_2a(state: PipelineState, deps: Deps) -> dict:
             approved_cases.append(pc)
         approved = [p.model_dump() for p in approved_cases]
         review["cases_diff_path"] = _write(
-            hitl_dir / "2a_cases.diff", unified_diff(proposed, approved, "cases")
+            hitl_dir / f"{tag}_cases.diff", unified_diff(proposed, approved, "cases")
         )
         review["model_diff_path"] = _write(
-            hitl_dir / "2a_model.diff",
+            hitl_dir / f"{tag}_model.diff",
             unified_diff([params], [{k: list(v) for k, v in model.parameters.items()}], "model"),
         )
     approved = [p.model_dump() for p in approved_cases]
-    review["approved_path"] = _write(hitl_dir / "2a_approved.json", json.dumps(approved, indent=2))
+    review["approved_path"] = _write(
+        hitl_dir / f"{tag}_approved.json", json.dumps(approved, indent=2)
+    )
     review["approved_hash"] = sha256_json(approved)
     review["edit_rate_cases"] = edit_rate(proposed, approved) if ans.decision != "reject" else None
     review["edit_rate_model"] = model_edit_rate(
         params, {k: list(v) for k, v in model.parameters.items()}
     )
     coverage = dict(state.coverage)
-    if approved_cases:
+    if ans.decision != "reject":  # an emptied set measures 0%, not the proposed coverage
         for t in sorted({2, state.target_t}):
             rep = deps.engine.measure(model, [p.case for p in approved_cases], t)
             coverage[f"t{t}"] = {
@@ -460,6 +530,55 @@ def build_scenarios_node(state: PipelineState, deps: Deps) -> dict:
         },
     )
     return {"scenarios": scenarios}
+
+
+@node("readiness_gate")
+def readiness_gate(state: PipelineState, deps: Deps) -> dict:
+    """D21: the approved set, with its oracle values, judged before anything executes. A
+    hard blocker never executes: one the human's edits introduced goes back to HITL-2a (at
+    most MAX_READINESS_RETURNS times); one the human approved knowingly fails closed."""
+    gating, _ = _gating_inputs(state)
+    result = readiness(
+        _planned(state, deps, state.scenarios),
+        state.scenarios,
+        state.coverage,
+        state.review,
+        state.check_reports,
+        gating,
+        "approved",
+    )
+    deps.audit.append(
+        "readiness_gate", "system", event="gate_result", detail=result.model_dump(mode="json")
+    )
+    update: dict[str, Any] = {"readiness": result}
+    if not result.hard_blockers:
+        return update
+    # blockers the human already saw (in the plan, or when the set was sent back) and approved
+    seen = set(state.readiness_plan.hard_blockers) if state.readiness_plan else set()
+    if state.readiness_returns and state.readiness:
+        seen |= set(state.readiness.hard_blockers)
+    new = [t for t in result.hard_blockers if t not in seen]
+    if new and state.readiness_returns < MAX_READINESS_RETURNS:
+        deps.audit.append(
+            "readiness_gate",
+            "system",
+            event="retry",
+            detail={"back_to": "hitl_2a", "new_hard_blockers": new},
+        )
+        return {**update, "readiness_returns": state.readiness_returns + 1, "scenarios": []}
+    hard = [r for d in result.dimensions if d.status == "hard" for r in d.reasons]
+    return {
+        **update,
+        "status": "failed_closed",
+        "halt_reason": "readiness gate: hard blocker(s) before execution, so nothing was "
+        "executed: " + "; ".join(hard),
+    }
+
+
+def _after_readiness(s: PipelineState) -> str:
+    if s.status != "running":
+        return "publish_report"
+    return "hitl_2a" if s.readiness and s.readiness.hard_blockers else "execute"
 
 
 @node("execute")
@@ -574,10 +693,7 @@ def _gate(state: PipelineState, rtm: Rtm) -> GateResult:
 
 @node("build_rtm")
 def build_rtm(state: PipelineState, deps: Deps) -> dict:
-    scope = load_scope()
-    standing = {
-        rid: a for rid, a in deps.decisions.attestations().items() if rid in scope.attestation
-    }
+    standing = _standing(deps)
     for a in standing.values():
         deps.audit.append(
             "build_rtm",
@@ -707,6 +823,11 @@ def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
             else None,
         },
         "gate": state.gate.model_dump(mode="json") if state.gate else None,
+        "readiness": {
+            "plan": state.readiness_plan.model_dump(mode="json") if state.readiness_plan else None,
+            "approved": state.readiness.model_dump(mode="json") if state.readiness else None,
+            "returns": state.readiness_returns,
+        },
         "clarification": state.clarification.model_dump() if state.clarification else None,
         "open_questions": [
             a.model_dump() for a in (state.analysis.ambiguities if state.analysis else [])
@@ -766,7 +887,7 @@ def _after_coverage(s: PipelineState) -> str:
     if s.status != "running":
         return "publish_report"
     complete = all(v["after"]["covered"] == v["after"]["total"] for v in s.coverage.values())
-    return "hitl_2a" if complete or s.gap_loops >= MAX_GAP_LOOPS else "gap_fill"
+    return "plan_readiness" if complete or s.gap_loops >= MAX_GAP_LOOPS else "gap_fill"
 
 
 ORDER = [
@@ -777,8 +898,10 @@ ORDER = [
     ("generation_checks", generation_checks),
     ("coverage_analysis", coverage_analysis),
     ("gap_fill", gap_fill),
+    ("plan_readiness", plan_readiness),
     ("hitl_2a", hitl_2a),
     ("build_scenarios", build_scenarios_node),
+    ("readiness_gate", readiness_gate),
     ("execute", execute),
     ("reconcile", reconcile),
     ("classify_failures", classify_failures),
@@ -802,9 +925,11 @@ def build_graph(checkpointer=None):
     g.add_conditional_edges("generation_checks", _after_checks)
     g.add_conditional_edges("coverage_analysis", _after_coverage)
     g.add_conditional_edges("gap_fill", _ok("coverage_analysis"))
+    g.add_conditional_edges("plan_readiness", _ok("hitl_2a"))
+    g.add_conditional_edges("hitl_2a", _ok("build_scenarios"))
+    g.add_conditional_edges("build_scenarios", _ok("readiness_gate"))
+    g.add_conditional_edges("readiness_gate", _after_readiness)
     tail = [
-        "hitl_2a",
-        "build_scenarios",
         "execute",
         "reconcile",
         "classify_failures",

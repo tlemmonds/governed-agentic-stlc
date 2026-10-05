@@ -4,6 +4,9 @@ Nothing is blended into one score. Each dimension raises named triggers; ``gatin
 says which triggers are hard blockers (RED) and which are soft thresholds (YELLOW). A trigger
 the config does not list is treated as a hard blocker (fail closed). GREEN only when no
 dimension raises anything.
+
+:func:`readiness` applies the same rules to the plan before execution (D21), so a gap is
+found while it can still be fixed; :func:`evaluate` judges the results after execution.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from stlc.findings import Finding
 from stlc.generation_checks import CheckReport
 from stlc.hitl import AUTO_ACTOR
 from stlc.rtm import Rtm
+from stlc.scenarios import Scenario
 
 Verdict = Literal["GREEN", "YELLOW", "RED"]
 
@@ -57,6 +61,8 @@ class GateResult(BaseModel):
     human_signed_inputs: bool = False  # HITL-2a approved by a named human
     attestation_required: list[str] = Field(default_factory=list)
     spec_issues: list[str] = Field(default_factory=list)  # finding ids routed to a human
+    stage: Literal["plan", "approved", "results"] = "results"  # readiness stages: D21
+    not_judged: list[str] = Field(default_factory=list)  # dimensions that need results
 
 
 def _ids(findings: list[Finding], cls: str) -> list[Finding]:
@@ -67,24 +73,13 @@ def _list(items: list[str], n: int = 8) -> str:
     return ", ".join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
 
 
-def evaluate(
-    rtm: Rtm,
-    findings: list[Finding],
-    coverage: dict[str, dict[str, Any]],
-    review: dict[str, Any] | None,
-    check_reports: list[CheckReport],
-    executed: int,
-    gating: dict,
-) -> GateResult:
-    dims = gating["dimensions"]
-    out: list[Dimension] = []
-
-    # requirement_coverage -------------------------------------------------------------
+def _requirement_coverage(rtm: Rtm, dims: dict, *, planned: bool = False) -> Dimension:
     d = Dimension(name="requirement_coverage")
     in_scope = [
         r for r in rtm.rows if r.in_scope and r.status not in ("ATTESTED", "ATTESTATION_PENDING")
     ]
-    covered = [r for r in in_scope if r.status in ("COVERED", "UNREACHABLE_BY_DESIGN")]
+    ok = ("COVERED", "UNREACHABLE_BY_DESIGN") + (("PLANNED",) if planned else ())
+    covered = [r for r in in_scope if r.status in ok]
     ratio = len(covered) / max(len(in_scope), 1)
     d.metrics = {
         "in_scope": len(in_scope),
@@ -95,7 +90,12 @@ def evaluate(
     if ratio < float(dims["requirement_coverage"]["hard_min"]):
         d.triggers.append("requirement_without_evidence")
         d.reasons.append(
-            f"{len(rtm.orphan_requirements)} in-scope requirement(s) have no evidence: "
+            (
+                f"{len(rtm.orphan_requirements)} in-scope requirement(s) have no planned "
+                "scenario, so they cannot get evidence: "
+                if planned
+                else f"{len(rtm.orphan_requirements)} in-scope requirement(s) have no evidence: "
+            )
             + _list(rtm.orphan_requirements)
         )
     if rtm.orphan_scenarios:
@@ -103,9 +103,10 @@ def evaluate(
         d.reasons.append(
             f"scenario(s) linked to no in-scope requirement: {_list(rtm.orphan_scenarios)}"
         )
-    out.append(d)
+    return d
 
-    # attestation (D8) -----------------------------------------------------------------
+
+def _attestation(rtm: Rtm) -> tuple[Dimension, list[str]]:
     d = Dimension(name="attestation")
     pending = [r.requirement for r in rtm.rows if r.status == "ATTESTATION_PENDING"]
     d.metrics = {
@@ -118,9 +119,10 @@ def evaluate(
             f"residual risk: {_list(pending)} can only be confirmed by a named human "
             "attestation (D8)"
         )
-    out.append(d)
+    return d, pending
 
-    # combinatorial_coverage ------------------------------------------------------------
+
+def _combinatorial(coverage: dict[str, dict[str, Any]], dims: dict) -> Dimension:
     d = Dimension(name="combinatorial_coverage")
     cov_cfg = dims["combinatorial_coverage"]
     targets = {f"t{c['t']}": float(c["min"]) for c in (cov_cfg["standard"], cov_cfg["critical"])}
@@ -132,7 +134,72 @@ def evaluate(
         if need is not None and got < need:
             d.triggers.append("combinatorial_below_target")
             d.reasons.append(f"{key} coverage {got:.2%} is below the {need:.0%} target")
-    out.append(d)
+    return d
+
+
+def _review(review: dict[str, Any] | None, dims: dict) -> tuple[Dimension, bool]:
+    d = Dimension(name="review")
+    human = bool(review and review.get("human"))
+    if review is None:
+        d.triggers.append("human_approval_missing_or_bypassed")
+        d.reasons.append("the test set has no recorded HITL-2a decision")
+    elif not human and review.get("actor") != AUTO_ACTOR:
+        d.triggers.append("human_approval_missing_or_bypassed")
+        d.reasons.append(f"the test set was approved by a non-human actor {review.get('actor')!r}")
+    elif not human:
+        d.reasons.append(
+            "NOT HUMAN SIGNED: the test set was auto-approved (CI/replay); this verdict can "
+            "never become final"
+        )
+    rate_cases = (review or {}).get("edit_rate_cases") or 0.0
+    d.metrics = {"edit_rate_cases": rate_cases, "human": human}
+    if rate_cases > float(dims["review"]["max_edit_rate_soft"]):
+        d.triggers.append("high_edit_rate")
+        d.reasons.append(
+            f"heavy human rewrite: {rate_cases:.0%} of proposed cases changed at HITL-2a"
+        )
+    return d, human
+
+
+def _generation(check_reports: list[CheckReport], dims: dict) -> Dimension:
+    d = Dimension(name="generation_checks")
+    if dims["generation_checks"]["must_pass"] and not (check_reports and check_reports[-1].passed):
+        d.triggers.append("generation_checks_failed")
+        d.reasons.append("the approved design did not pass the generation checks")
+    return d
+
+
+def _grade(out: list[Dimension], gating: dict) -> tuple[list[str], list[str], list[str]]:
+    hard_cfg = set(gating.get("hard_blockers", []))
+    soft_cfg = set(gating.get("soft_thresholds", []))
+    hard, soft, reasons = [], [], []
+    for d in out:
+        for t in d.triggers:
+            if t in soft_cfg and t not in hard_cfg:
+                soft.append(t)
+                d.status = "hard" if d.status == "hard" else "soft"
+            else:
+                hard.append(t)
+                d.status = "hard"
+        reasons += d.reasons
+    if not hard and not soft:
+        reasons.append("every dimension clears its threshold")
+    return hard, soft, reasons
+
+
+def evaluate(
+    rtm: Rtm,
+    findings: list[Finding],
+    coverage: dict[str, dict[str, Any]],
+    review: dict[str, Any] | None,
+    check_reports: list[CheckReport],
+    executed: int,
+    gating: dict,
+) -> GateResult:
+    dims = gating["dimensions"]
+    out: list[Dimension] = [_requirement_coverage(rtm, dims)]
+    att, pending = _attestation(rtm)
+    out += [att, _combinatorial(coverage, dims)]
 
     # execution_evidence ----------------------------------------------------------------
     d = Dimension(name="execution_evidence")
@@ -217,50 +284,10 @@ def evaluate(
         )
     out.append(d)
 
-    # review ----------------------------------------------------------------------------
-    d = Dimension(name="review")
-    human = bool(review and review.get("human"))
-    if review is None:
-        d.triggers.append("human_approval_missing_or_bypassed")
-        d.reasons.append("the test set has no recorded HITL-2a decision")
-    elif not human and review.get("actor") != AUTO_ACTOR:
-        d.triggers.append("human_approval_missing_or_bypassed")
-        d.reasons.append(f"the test set was approved by a non-human actor {review.get('actor')!r}")
-    elif not human:
-        d.reasons.append(
-            "NOT HUMAN SIGNED: the test set was auto-approved (CI/replay); this verdict can "
-            "never become final"
-        )
-    rate_cases = (review or {}).get("edit_rate_cases") or 0.0
-    d.metrics = {"edit_rate_cases": rate_cases, "human": human}
-    if rate_cases > float(dims["review"]["max_edit_rate_soft"]):
-        d.triggers.append("high_edit_rate")
-        d.reasons.append(
-            f"heavy human rewrite: {rate_cases:.0%} of proposed cases changed at HITL-2a"
-        )
-    out.append(d)
+    rev, human = _review(review, dims)
+    out += [rev, _generation(check_reports, dims)]
 
-    # generation_checks -----------------------------------------------------------------
-    d = Dimension(name="generation_checks")
-    if dims["generation_checks"]["must_pass"] and not (check_reports and check_reports[-1].passed):
-        d.triggers.append("generation_checks_failed")
-        d.reasons.append("the approved design did not pass the generation checks")
-    out.append(d)
-
-    hard_cfg = set(gating.get("hard_blockers", []))
-    soft_cfg = set(gating.get("soft_thresholds", []))
-    hard, soft, reasons = [], [], []
-    for d in out:
-        for t in d.triggers:
-            if t in soft_cfg and t not in hard_cfg:
-                soft.append(t)
-                d.status = "hard" if d.status == "hard" else "soft"
-            else:
-                hard.append(t)
-                d.status = "hard"
-        reasons += d.reasons
-    if not hard and not soft:
-        reasons.append("every dimension clears its threshold")
+    hard, soft, reasons = _grade(out, gating)
     return GateResult(
         verdict="RED" if hard else ("YELLOW" if soft else "GREEN"),
         hard_blockers=hard,
@@ -270,4 +297,55 @@ def evaluate(
         human_signed_inputs=human,
         attestation_required=pending,
         spec_issues=[f.id for f in disc],
+    )
+
+
+# Dimensions that need execution evidence; the readiness gate cannot judge them (D21).
+AFTER_EXECUTION = ("execution_evidence", "stability", "tool_agreement")
+
+
+def readiness(
+    rtm: Rtm,
+    scenarios: list[Scenario],
+    coverage: dict[str, dict[str, Any]],
+    review: dict[str, Any] | None,
+    check_reports: list[CheckReport],
+    gating: dict,
+    stage: Literal["plan", "approved"],
+) -> GateResult:
+    """The readiness gate (D21): the same gating.yaml, judged on the plan before execution.
+
+    ``rtm`` is the planned matrix (``build_rtm(..., planned=True)``). The verdict is a ceiling:
+    the best the run can get once it executes. ``plan`` is judged on the proposed set before
+    HITL-2a (no review yet); ``approved`` on the set the human approved, after build_scenarios.
+    """
+    dims = gating["dimensions"]
+    out: list[Dimension] = [_requirement_coverage(rtm, dims, planned=True)]
+    att, pending = _attestation(rtm)
+    out += [att, _combinatorial(coverage, dims)]
+    d = Dimension(name="spec")
+    und = [s.id for s in scenarios if s.expected_status == "undetermined"]
+    if und:
+        d.triggers.append("spec_undetermined")
+        d.reasons.append(
+            f"{len(und)} scenario(s) have no spec-determined expectation, so the oracle has "
+            f"nothing to check them against: {_list(und)}"
+        )
+    out.append(d)
+    human = False
+    if stage == "approved":
+        rev, human = _review(review, dims)
+        out.append(rev)
+    out.append(_generation(check_reports, dims))
+    hard, soft, reasons = _grade(out, gating)
+    return GateResult(
+        verdict="RED" if hard else ("YELLOW" if soft else "GREEN"),
+        stage=stage,
+        hard_blockers=hard,
+        soft=soft,
+        reasons=reasons,
+        dimensions=out,
+        human_signed_inputs=human,
+        attestation_required=pending,
+        not_judged=list(AFTER_EXECUTION),
     )
