@@ -146,7 +146,8 @@ def evaluate(
             f"{len(defects)} product defect(s) against the oracle, on requirement(s) "
             + _list(sorted({r for f in defects for r in f.requirements}))
             + ": "
-            + "; ".join(f"{f.scenario_id} {f.reason}" for f in defects[:4])
+            + " (details under Findings), e.g. "
+            + "; ".join(f"{f.scenario_id} {f.reason}" for f in defects[:2])
         )
     if missing:
         d.triggers.append("execution_evidence_missing")

@@ -12,6 +12,8 @@ from rich.table import Table
 
 from stlc.config import REPO_ROOT
 
+DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
+
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 brd_app = typer.Typer(no_args_is_help=True, help="BRD snapshots and ingest.")
 app.add_typer(brd_app, name="brd")
@@ -165,17 +167,24 @@ def _load_dotenv() -> None:
 
 @demo_app.command("run")
 def demo_run(
-    bugs: str = typer.Option(..., "--bugs", help="AUT preset: none | demo-red | flaky | ..."),
+    bugs: str = typer.Option("none", "--bugs", help="AUT preset: none | demo-red | flaky | ..."),
     mode: str = typer.Option("replay", help="replay (recorded fixtures) | live"),
     spec_version: str = typer.Option("current", "--spec-version"),
     auto_approve: bool = typer.Option(False, "--auto-approve", help="CI only: NOT human."),
     api_runner: str = typer.Option("hyperexecute", help="live: hyperexecute | local"),
     ui: bool = typer.Option(True, help="live: run the Kane/Playwright UI tier"),
     force: bool = typer.Option(False, "--force", help="Clear flags this controller did not set."),
-    decisions: Path | None = typer.Option(None, help="Human-decisions file to read/write."),
+    decisions: Path | None = typer.Option(
+        None,
+        help="Human-decisions file to read/write. Default: the owner's recorded demo decisions "
+        "in replay, decisions/human_decisions.yaml live (so HITL-1 is asked on stage).",
+    ),
     llm: str = typer.Option("replay", help="LLM provider: replay | anthropic | record"),
 ) -> None:
-    """Run the pipeline against the AUT with a bug preset (live) or its recording (replay)."""
+    """Run the pipeline against the AUT with a bug preset (live) or its recording (replay).
+
+    Without --auto-approve the human checkpoints are asked in this terminal and the verdict
+    is signed by a named human (STLC_APPROVER or a prompt)."""
     from stlc.hitl import DECISIONS_PATH
     from stlc.runner import RunConfig, new_run_id, start
 
@@ -187,7 +196,7 @@ def demo_run(
         auto_approve=auto_approve,
         fixture_set=bugs if mode == "replay" else None,
         llm_provider=llm,
-        decisions_path=str(decisions or DECISIONS_PATH),
+        decisions_path=str(decisions or (DEMO_DECISIONS if mode == "replay" else DECISIONS_PATH)),
         api_runner=api_runner,
         ui=ui,
         metadata={"aut_bug_preset": bugs, "mode": mode},
@@ -211,15 +220,64 @@ def demo_run(
     _print_outcome(outcome)
 
 
+@demo_app.command("suite")
+def demo_suite(
+    approver: str | None = typer.Option(
+        None, help="Sign each verdict as this named human (asks at each checkpoint)."
+    ),
+) -> None:
+    """Replay the four demo scenarios (kickoff spec §12) back to back, then the impact demo.
+
+    The rehearsal / backup demo: offline, from the recorded fixtures. Auto-approved unless
+    --approver is given, so each verdict is reported NOT HUMAN SIGNED."""
+    from stlc.hitl import AutoApproveGate, CLIHumanGate
+    from stlc.runner import RunConfig, new_run_id, start
+
+    plan = [
+        ("fix not deployed", "demo-red", "current"),
+        ("fix deployed", "none", "current"),
+        ("unstable browser", "flaky", "current"),
+        ("uncorrected spec", "none", "pre_correction"),
+    ]
+    table = Table("scenario", "--bugs", "--spec-version", "verdict", "why", "report")
+    baseline = None
+    for label, bugs, spec in plan:
+        cfg = RunConfig(
+            run_id=new_run_id(),
+            mode="replay",
+            spec_version=spec,
+            auto_approve=approver is None,
+            fixture_set=bugs,
+            decisions_path=str(DEMO_DECISIONS),
+            metadata={"aut_bug_preset": bugs, "mode": "replay", "purpose": "suite"},
+        )
+        gate = CLIHumanGate(approver) if approver else AutoApproveGate()
+        out = start(cfg, gate)
+        if (bugs, spec) == ("none", "current"):
+            baseline = out.run_id
+        why = ""
+        if out.bundle:
+            g = json.loads(Path(out.bundle).read_text(encoding="utf-8"))["gate"] or {}
+            why = ", ".join(g.get("hard_blockers", []) + g.get("soft", [])) or "all clear"
+        color = {"GREEN": "green", "YELLOW": "yellow", "RED": "red"}.get(out.verdict or "", "")
+        table.add_row(
+            label, bugs, spec, f"[bold {color}]{out.verdict}[/]", why, out.html or out.status
+        )
+    console.print(table)
+    if approver is None:
+        console.print("[bold red]NOT HUMAN SIGNED[/] (auto-approved replay; no verdict is final)")
+    console.print()
+    console.print("Impact demo:")
+    impact_cmd(change=["INCOME_MULTIPLE_CAP=0.75"], run_id=baseline, out=None, verbose=False)
+
+
 @demo_app.command("record")
 def demo_record(
     bugs: str = typer.Option(..., "--bugs"),
     api_runner: str = typer.Option("hyperexecute", help="hyperexecute | local"),
     ui: bool = typer.Option(True),
     force: bool = typer.Option(False, "--force"),
-    decisions: Path = typer.Option(
-        Path("fixtures/decisions/demo_decisions.yaml"), help="Decisions used for the recording run."
-    ),
+    decisions: Path = typer.Option(DEMO_DECISIONS, help="Decisions used for the recording run."),
 ) -> None:
     """Run LIVE under a preset (auto-approved) and save the evidence as replay fixtures."""
     from stlc.aut.client import aut_base_url
@@ -294,6 +352,8 @@ def impact_cmd(
     verbose: bool = typer.Option(False, "--verbose", help="list re-materialized inputs"),
 ) -> None:
     """Affected requirements, outcome flips and the incremental re-run set for a rule change."""
+    from collections import Counter
+
     from stlc.brd import ingest
     from stlc.config import default_rules
     from stlc.impact import impact, scenarios_from_bundle
@@ -309,17 +369,24 @@ def impact_cmd(
     console.print(f"[bold]Impact of {changes}[/] on {bundle.parent.name}")
     console.print(f"Affected requirements: {', '.join(rep.affected_requirements)}")
     console.print(f"Linked scenarios: {len(rep.linked_scenarios)}")
-    if rep.outcome_changes:
+    shown = [c for c in rep.outcome_changes if verbose or not c.matrix]
+    if shown:
         t = Table("scenario", "title", "field", "before", "after", title="Expected outcome flips")
-        for c in rep.outcome_changes:
+        for c in shown:
             t.add_row(c.scenario_id, c.title, c.field, c.before, c.after)
         console.print(t)
+    hidden = [c for c in rep.outcome_changes if c not in shown]
+    if hidden:
+        kinds = Counter(f"{c.field} {c.before or '-'} -> {c.after or '-'}" for c in hidden)
+        console.print(
+            f"{len({c.scenario_id for c in hidden})} matrix case(s) flip: "
+            + "; ".join(f"{k} x{n}" for k, n in kinds.items())
+            + " (--verbose to list)"
+        )
     if rep.replaced and not verbose:
         console.print(
             f"{len(rep.replaced)} boundary case(s) are defined by the constant and are "
-            "re-materialized (new scenarios on the next run): "
-            + ", ".join(r.scenario_id for r in rep.replaced)
-            + " (--verbose for the inputs)"
+            "re-materialized as new scenarios on the next run (--verbose to list)"
         )
     elif rep.replaced:
         t = Table("retired", "case", "changed inputs", title="Inputs that change")
@@ -328,8 +395,12 @@ def impact_cmd(
             t.add_row(r.scenario_id, json.dumps(r.case), json.dumps(new))
         console.print(t)
     console.print(
-        f"Incremental re-run set: {len(rep.rerun)} of {len(scenarios)} scenarios; "
-        + "; ".join(f"{tier}: {', '.join(ids)}" for tier, ids in rep.rerun_tiers.items())
+        f"[bold]Incremental re-run set: {len(rep.rerun)} of {len(scenarios)} scenarios[/] "
+        f"({rep.unchanged} keep their evidence): "
+        + "; ".join(
+            f"{tier} {len(ids)}" + (f" ({', '.join(ids)})" if verbose or len(ids) <= 6 else "")
+            for tier, ids in rep.rerun_tiers.items()
+        )
     )
     if out:
         out.write_text(rep.model_dump_json(indent=2) + "\n", encoding="utf-8")

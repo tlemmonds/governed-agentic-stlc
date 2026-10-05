@@ -714,6 +714,7 @@ def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
         "generation_checks": [c.model_dump() for c in state.check_reports],
         "coverage": state.coverage,
         "review": state.review,
+        "signoff": state.signoff,
         "scenarios": [s.model_dump(mode="json") for s in state.scenarios],
         "observations": [o.model_dump(mode="json") for o in state.observations],
         "reconciliation": [r.model_dump(mode="json") for r in state.reconciliation],

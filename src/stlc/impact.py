@@ -35,6 +35,7 @@ BOUNDARY_VALUES = {"requested_vs_cap": ("exactly_cap", "cap_plus_0.01")}
 class OutcomeChange(BaseModel):
     scenario_id: str
     title: str
+    matrix: bool = False  # a combinatorial case (not a persona or catalog scenario)
     field: str
     before: str
     after: str
@@ -105,6 +106,7 @@ def impact(
             OutcomeChange(
                 scenario_id=old.id,
                 title=old.title,
+                matrix=old.case is not None,
                 field=f,
                 before=old.expected.get(f, ""),
                 after=after.get(f, ""),
