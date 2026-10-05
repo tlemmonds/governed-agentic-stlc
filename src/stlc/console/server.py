@@ -293,6 +293,8 @@ class Console:
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
             "latest_run": latest[0] if latest else None,
+            # demo runs inject AUT defects on purpose: statuses from such a run say so
+            "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
         }
 
     # --- read-only views the intake agent's tools use ----------------------------------
@@ -316,20 +318,40 @@ class Console:
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
             "latest_run": latest[0] if latest else None,
+            # demo runs inject AUT defects on purpose: statuses from such a run say so
+            "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
         }
 
-    def search_requirements(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+    def search_requirements(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
+        """Requirements ranked by how many query words they contain (text, BRD section
+        heading or ID). Any-word, not all-words: a requirement about the advance minimum need
+        not repeat 'cash'. Each row carries ``matched`` so the agent can judge relevance."""
         from stlc.brd import ingest
 
-        words = [w for w in re.findall(r"[\w$.%-]+", query.lower()) if len(w) > 1][:8]
+        stop = {"the", "and", "for", "with", "that", "this", "test", "what", "are", "any"}
+        words = [
+            w for w in re.findall(r"[\w$.%-]+", query.lower()) if len(w) > 1 and w not in stop
+        ][:10]
         if not words:
             return []
-        hits = [
-            rid
-            for rid, r in ingest("current").requirements.items()
-            if all(w in r.text.lower() or w == rid.lower() for w in words)
-        ]
-        return self.requirement_rows(hits[:limit], self.latest_bundle_data())
+        scored = []
+        for order, (rid, r) in enumerate(ingest("current").requirements.items()):
+            hay = " ".join([r.text, r.subsection or "", r.section]).lower()
+            matched = [w for w in words if w in hay or w == rid.lower()]
+            if matched:
+                scored.append((-len(matched), order, rid, matched))
+        scored.sort()
+        top = scored[:limit]
+        rows = self.requirement_rows([rid for *_, rid, _ in top], self.latest_bundle_data())
+        for row, (*_, matched) in zip(rows, top, strict=True):
+            row["matched"] = matched
+        return rows
+
+    def _preset(self, run_id: str | None) -> str | None:
+        if not run_id:
+            return None
+        cfg = _read_json(self.runs_root / run_id / "run.json") or {}
+        return (cfg.get("metadata") or {}).get("aut_bug_preset")
 
     def run_summary(self, run_id: str) -> dict[str, Any]:
         d = self._dir(run_id)
@@ -341,6 +363,7 @@ class Console:
             counts[f["classification"]] = counts.get(f["classification"], 0) + 1
         return {
             "run_id": run_id,
+            "aut_bug_preset": (st.get("metadata") or {}).get("aut_bug_preset"),
             "status": st["status"],
             "mode": st.get("mode"),
             "spec_version": st.get("spec_version"),
@@ -402,7 +425,9 @@ class Console:
         if not session.busy.acquire(blocking=False):
             raise ConsoleError(HTTPStatus.CONFLICT, "still answering your last message")
         try:
-            settings = LLMSettings.from_env(effort=os.environ.get("CONSOLE_AGENT_EFFORT", "medium"))
+            settings = LLMSettings.from_env(
+                effort=os.environ.get("CONSOLE_AGENT_EFFORT") or "medium"
+            )
             agent = IntakeAgent(self, settings, self.llm_client)
             result = agent.turn(session, text, actor)
         except LLMError as exc:

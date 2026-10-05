@@ -257,3 +257,13 @@ def test_without_a_key_the_console_falls_back_to_pattern_mode(tmp_path):
     con = _console(tmp_path, None)
     res = con.chat(None, "I would like to test user story 169", HUMAN)
     assert res["mode"] == "pattern" and res["cards"][0]["story"]["id"] == 169
+
+
+def test_search_ranks_by_matched_words_and_finds_section_matches(tmp_path):
+    con = _console(tmp_path, None)
+    rows = con.search_requirements("advance exceeding available credit")
+    ids = [r["requirement"] for r in rows]
+    assert {"FR-S6", "AC-03", "NEG-26", "NEG-27"} <= set(ids[:6])  # none says "cash"
+    assert all(rows[i]["matched"] for i in range(len(rows)))
+    assert len(rows[0]["matched"]) >= len(rows[-1]["matched"])
+    assert con.search_requirements("the and") == []
