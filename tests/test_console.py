@@ -46,6 +46,13 @@ class Client:
         req = urllib.request.Request(self.base + path, json.dumps(obj).encode(), h, method="POST")
         try:
             with urllib.request.urlopen(req) as r:
+                if r.headers["Content-Type"] == "application/x-ndjson":  # /api/chat streams
+                    lines = [json.loads(x) for x in r.read().decode().splitlines() if x.strip()]
+                    self.statuses = [x["status"] for x in lines if "status" in x]
+                    last = lines[-1]
+                    if "error" in last:
+                        return last["code"], {"error": last["error"]}
+                    return r.status, last["done"]
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
@@ -449,3 +456,17 @@ def test_conversations_are_saved_listed_and_private(tmp_path):
             other.get("/api/chats/..%2Fsecrets")
     finally:
         other.close()
+
+
+def test_chat_streams_what_gate_is_doing(tmp_path):
+    c = Client(_console(tmp_path, agent_enabled=False))
+    try:
+        status, res = c.post("/api/chat", {"text": "story 169"})
+        assert status == 200 and res["cards"][0]["story"]["id"] == 169
+        assert c.statuses[:2] == [
+            "Reading your request",
+            "Searching Azure DevOps for work item 169",
+        ]
+        assert "Finding this repo's test cases for each criterion" in c.statuses
+    finally:
+        c.close()

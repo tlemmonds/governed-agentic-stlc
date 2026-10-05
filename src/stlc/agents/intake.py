@@ -179,6 +179,31 @@ TOOLS: list[dict[str, Any]] = [
 TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
+def _few(items: list, n: int = 3) -> str:
+    items = [str(i) for i in items]
+    return ", ".join(items[:n]) + ("…" if len(items) > n else "")
+
+
+def tool_status(name: str, args: dict[str, Any]) -> str:
+    """What the user sees while a tool runs (the console's live status line)."""
+    if name == "get_user_story":
+        return f"Searching Azure DevOps for work item {args.get('work_item_id')}"
+    if name == "get_requirements":
+        return f"Reading BRD requirements {_few(args.get('ids') or [])}"
+    if name == "search_requirements":
+        return f"Searching the BRD for '{str(args.get('query', ''))[:60]}'"
+    if name == "get_test_manager_cases":
+        what = _few(args.get("ids") or []) or f"'{str(args.get('query') or '')[:60]}'"
+        return f"Searching TestMu Test Manager for {what}"
+    if name == "list_runs":
+        return "Looking through recent runs"
+    if name == "get_run_summary":
+        return f"Reading the results of {args.get('run_id')}"
+    if name == "propose_run":
+        return "Drafting a run proposal for you to review"
+    return "Working"
+
+
 @dataclass
 class ChatSession:
     """One conversation. ``messages`` is append-only (thinking blocks stay valid)."""
@@ -203,15 +228,22 @@ class ToolError(Exception):
 class IntakeAgent:
     """Runs one user turn: model -> tools -> model ..., at most ``MAX_TOOL_ROUNDS`` rounds."""
 
-    def __init__(self, ctx: Any, settings: LLMSettings, client: Any = None):
+    def __init__(
+        self,
+        ctx: Any,
+        settings: LLMSettings,
+        client: Any = None,
+        progress: Any = None,  # callable(str): live status
+    ):
         self.ctx, self.settings, self.client = ctx, settings, client
+        self.progress = progress or (lambda _msg: None)
 
     # --- tools (read-only views of the console, plus the proposal) ----------------------
 
     def _execute(self, name: str, args: dict[str, Any], cards: list[dict]) -> Any:
         ctx = self.ctx
         if name == "get_user_story":
-            res = ctx.ask_story(int(args["work_item_id"]))
+            res = ctx.ask_story(int(args["work_item_id"]), progress=self.progress)
             cards.append({"type": "story", **res})
             if isinstance(res.get("story"), dict):  # the display layout only repeats the text
                 res = {**res, "story": {k: v for k, v in res["story"].items() if k != "layout"}}
@@ -281,7 +313,8 @@ class IntakeAgent:
         start = len(session.messages)
         session.messages.append({"role": "user", "content": user_text})
         result = TurnResult(text="")
-        for _ in range(MAX_TOOL_ROUNDS):
+        for round_ in range(MAX_TOOL_ROUNDS):
+            self.progress("Thinking" if round_ == 0 else "Putting the answer together")
             try:
                 resp = call_llm_messages(
                     TASK, SYSTEM, session.messages, TOOLS, self.settings, audit, self.client
@@ -303,7 +336,10 @@ class IntakeAgent:
             uses = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
             if resp.stop_reason == "tool_use" and uses:
                 result.tools_used += [b.name for b in uses]
-                results = [self._run_tool(b, result.cards, audit) for b in uses]
+                results = []
+                for b in uses:
+                    self.progress(tool_status(b.name, b.input if isinstance(b.input, dict) else {}))
+                    results.append(self._run_tool(b, result.cards, audit))
                 session.messages.append({"role": "user", "content": results})
                 continue
             result.text = "\n\n".join(texts)

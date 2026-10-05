@@ -286,3 +286,24 @@ def test_a_reopened_conversation_keeps_its_context_after_a_restart(tmp_path):
     assert sent[0]["content"] == "what is story 169?"
     assert sent[1]["content"] == "Story 169 is about cash advances."
     assert len(restarted.conversation(sid)["turns"]) == 2
+
+
+def test_the_agent_says_what_it_is_doing(tmp_path):
+    from stlc.agents.intake import tool_status
+
+    client = FakeClient(
+        resp("tool_use", use(1, "get_user_story", work_item_id=169)),
+        resp("end_turn", text("Here it is.")),
+    )
+    seen: list[str] = []
+    con = _console(tmp_path, client)
+    con.chat(None, "show me story 169", seen.append)
+    assert seen[0] == "Thinking"
+    assert "Searching Azure DevOps for work item 169" in seen
+    assert seen[-1] == "Putting the answer together"
+    assert tool_status("get_test_manager_cases", {"ids": ["TC-1"], "query": None}) == (
+        "Searching TestMu Test Manager for TC-1"
+    )
+    assert tool_status("search_requirements", {"query": "cash fee"}) == (
+        "Searching the BRD for 'cash fee'"
+    )

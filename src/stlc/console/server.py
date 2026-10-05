@@ -75,6 +75,10 @@ _SHOWN_EXPECTED = (
 )
 
 
+def _quiet(_msg: str) -> None:
+    return None
+
+
 class ConsoleError(Exception):
     def __init__(self, status: HTTPStatus, message: str):
         super().__init__(message)
@@ -316,7 +320,8 @@ class Console:
             )
         return out
 
-    def ask(self, text: str) -> dict[str, Any]:
+    def ask(self, text: str, progress: Any = None) -> dict[str, Any]:
+        (progress or _quiet)("Reading your request")
         wid = parse_request(text)
         if wid is None:
             return {
@@ -324,7 +329,7 @@ class Console:
                 "message": "I can pull a user story from Azure DevOps and test it. Try "
                 "'I would like to test user story 169', 'story #169' or just '169'.",
             }
-        return {"kind": "story", **self.ask_story(wid)}
+        return {"kind": "story", **self.ask_story(wid, progress=progress)}
 
     # --- read-only views the intake agent's tools use ----------------------------------
 
@@ -332,8 +337,10 @@ class Console:
         latest = self._latest_bundle()
         return latest[1] if latest else None
 
-    def ask_story(self, work_item_id: int) -> dict[str, Any]:
+    def ask_story(self, work_item_id: int, progress: Any = None) -> dict[str, Any]:
         """Story + linked requirement rows (raises ConsoleError for the HTTP layer)."""
+        say = progress or _quiet
+        say(f"Searching Azure DevOps for work item {work_item_id}")
         try:
             story = self.story(work_item_id)
         except StoryNotConfigured as exc:
@@ -342,14 +349,22 @@ class Console:
             raise ConsoleError(HTTPStatus.NOT_FOUND, str(exc)) from exc
         except StoryError as exc:
             raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+        say("Matching the acceptance criteria to BRD requirements")
         latest = self._latest_bundle()
+        say("Finding this repo's test cases for each criterion")
+        cases = self.test_cases(story, latest)
+        tc = tc_ids(" ".join([story.description, *story.acceptance_criteria]))
+        if tc:
+            say(
+                "Checking TestMu Test Manager for "
+                + ", ".join(tc[:3])
+                + ("…" if len(tc) > 3 else "")
+            )
         return {
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
-            "test_cases": self.test_cases(story, latest),
-            "test_manager": self.test_manager_cases(
-                tc_ids(" ".join([story.description, *story.acceptance_criteria]))
-            ),
+            "test_cases": cases,
+            "test_manager": self.test_manager_cases(tc),
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
             "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
@@ -552,7 +567,13 @@ class Console:
             session.busy = threading.Lock()
         return session
 
-    def chat(self, session_id: str | None, text: str) -> dict[str, Any]:
+    def chat_precheck(self, text: str) -> None:
+        """Refusals that come before a reply starts streaming (identity, empty text)."""
+        self.signed_in()
+        if not text.strip():
+            raise ConsoleError(HTTPStatus.BAD_REQUEST, "say something first")
+
+    def chat(self, session_id: str | None, text: str, progress: Any = None) -> dict[str, Any]:
         who = self.signed_in()
         text = text.strip()[:4000]
         if not text:
@@ -562,7 +583,7 @@ class Console:
             sid = conv["id"] if conv else new_id()
             turns = conv["turns"] if conv else []
         if not self.agent_enabled:
-            res = self.ask(text)
+            res = self.ask(text, progress)
             reply: dict[str, Any] = {
                 "mode": "pattern",
                 "text": res.get("message", ""),
@@ -581,7 +602,9 @@ class Console:
                 settings = LLMSettings.from_env(
                     effort=os.environ.get("CONSOLE_AGENT_EFFORT") or "medium"
                 )
-                result = IntakeAgent(self, settings, self.llm_client).turn(session, text, who.actor)
+                result = IntakeAgent(self, settings, self.llm_client, progress).turn(
+                    session, text, who.actor
+                )
             except LLMError as exc:
                 raise ConsoleError(
                     HTTPStatus.BAD_GATEWAY, f"the agent is unavailable: {exc}"
@@ -787,6 +810,33 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._error(HTTPStatus.BAD_REQUEST, "bad request")
 
+        def _chat_stream(self, body: dict[str, Any]) -> None:
+            """/api/chat streams NDJSON: {"status": ...} lines while GATE works (what it is
+            searching), then one {"done": reply} or {"error", "code"} line."""
+            text = str(body.get("text", ""))
+            console.chat_precheck(text)  # ConsoleError here is an ordinary JSON error
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            def emit(obj: dict[str, Any]) -> None:
+                self.wfile.write((json.dumps(obj, default=str) + "\n").encode())
+                self.wfile.flush()
+
+            try:
+                res = console.chat(
+                    body.get("session_id"), text, lambda m: emit({"status": redact_text(m)})
+                )
+                emit({"done": res})
+            except ConsoleError as exc:
+                emit({"error": str(exc), "code": int(exc.status)})
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page went away; the turn (if it finished) is saved anyway
+
         def _same_origin(self) -> bool:
             if self.headers.get("X-STLC-Console") != "1":
                 return False
@@ -808,7 +858,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                 if not isinstance(body, dict):
                     raise ValueError
                 if parts == ["api", "chat"]:
-                    self._json(console.chat(body.get("session_id"), str(body.get("text", ""))))
+                    self._chat_stream(body)
                     return
                 if parts == ["api", "ask"]:
                     self._json(console.ask(str(body.get("text", ""))[:500]))

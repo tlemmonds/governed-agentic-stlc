@@ -113,6 +113,19 @@ overflow-x:auto;margin:6px 0 10px}.md pre code{background:none;padding:0;font-si
 .md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 .md table{margin:6px 0 10px;font-size:14px}.md th{text-transform:none;letter-spacing:0;font-size:13px}
 .tools{font-size:13px;margin:8px 0 0}
+.bubble.agent.pending{background:transparent;border-color:transparent;padding-left:4px}
+.working{display:flex;align-items:center;gap:12px;min-height:30px}
+.spark{width:24px;height:24px;flex:none;animation:spark-spin 1.8s cubic-bezier(.45,.05,.55,.95) infinite}
+@keyframes spark-spin{0%{transform:rotate(0) scale(.82)}50%{transform:rotate(180deg) scale(1.08)}
+100%{transform:rotate(360deg) scale(.82)}}
+.working-text{font-size:16px;background:linear-gradient(90deg,var(--muted) 20%,var(--fg) 50%,var(--muted) 80%);
+background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
+animation:shimmer 2s linear infinite}
+.working-text.swap{animation:shimmer 2s linear infinite,swap-in .25s ease-out}
+@keyframes shimmer{from{background-position:150% 0}to{background-position:-50% 0}}
+@keyframes swap-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.spark,.working-text,.working-text.swap{animation:none}
+.working-text{color:var(--fg);background:none}}
 .proposal{border:2px solid var(--accent)}
 .crit{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:14px 0}
 .crit p{margin:4px 0}
@@ -575,6 +588,55 @@ function proposalCard(p, sessionId) {
     btn, msg);
 }
 
+// --- live status while GATE works --------------------------------------------------------------
+let SPARKS = 0;
+function spark() {
+  const id = "gate-spark-" + (++SPARKS);
+  return sv("svg", {class: "spark", viewBox: "0 0 24 24", "aria-hidden": "true"},
+    sv("defs", {}, sv("linearGradient", {id, x1: "0", y1: "0", x2: "1", y2: "1"},
+      sv("stop", {offset: "0", "stop-color": "var(--ed-brand)"}),
+      sv("stop", {offset: ".55", "stop-color": "var(--accent)"}),
+      sv("stop", {offset: "1", "stop-color": "var(--llm)"}))),
+    sv("path", {fill: `url(#${id})`, d: "M12 2c.7 4.9 3.1 7.3 10 10-6.9 2.7-9.3 5.1-10 10-.7-4.9-3.1-7.3-10-10 6.9-2.7 9.3-5.1 10-10z"}));
+}
+function working(first) {
+  const text = el("span", {class: "working-text", role: "status", "aria-live": "polite"}, first);
+  const node = el("div", {class: "working"}, spark(), text);
+  node.update = msg => {
+    if (msg === text.textContent) return;
+    text.textContent = msg;
+    text.classList.remove("swap"); void text.offsetWidth; text.classList.add("swap");
+  };
+  return node;
+}
+// /api/chat streams NDJSON: status lines while GATE works, then the reply (or an error).
+async function chatStream(obj, onStatus) {
+  const r = await fetch("/api/chat", {method: "POST", body: JSON.stringify(obj),
+    headers: {"Content-Type": "application/json", "X-STLC-Console": "1"}});
+  if (!r.ok || !(r.headers.get("Content-Type") || "").includes("ndjson")) {
+    const b = await r.json().catch(() => ({}));
+    throw new Error(b.error || r.statusText);
+  }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", result = null;
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (value) buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      const ev = JSON.parse(line);
+      if (ev.status) onStatus(ev.status);
+      else if (ev.error) throw new Error(ev.error);
+      else if (ev.done) result = ev.done;
+    }
+    if (done) break;
+  }
+  if (!result) throw new Error("The answer was interrupted. Try again.");
+  return result;
+}
+
 function replyKids(res, cfg, sessionId) {
   const kids = [];
   if (res.text) kids.push(el("div", {class: "agent-text md"}, md(res.text)));
@@ -602,7 +664,8 @@ async function home(chatId) {
     let who;
     try { who = actor(); } catch (e) { thread.append(el("p", {class: "err"}, e.message)); return; }
     box.value = ""; box.style.height = "auto"; send.disabled = true;
-    const reply = el("div", {class: "bubble agent"}, el("span", {class: "muted"}, cfg.agent ? "Thinking…" : "Looking it up…"));
+    const status = working(cfg.agent ? "Thinking" : "Reading your request");
+    const reply = el("div", {class: "bubble agent pending"}, status);
     const turn = el("div", {class: "turn"}, el("div", {class: "bubble user"}, text), reply);
     // the newest prompt goes to the top of the page and its answer fills in below it: the turn
     // reserves a screen of height, so there is room to scroll it up even before the answer lands
@@ -613,14 +676,15 @@ async function home(chatId) {
     turn.style.minHeight = Math.max(0, window.innerHeight - dock.offsetHeight - 56) + "px";
     requestAnimationFrame(() => turn.scrollIntoView({block: "start", behavior: "smooth"}));
     try {
-      const res = await postJSON("/api/chat", {session_id: sessionId, text, actor: who});
+      const res = await chatStream({session_id: sessionId, text, actor: who}, status.update);
       if (!sessionId && res.session_id) {  // a new conversation: give it its own address
         sessionId = res.session_id;
         history.replaceState(null, "", "#/chat/" + sessionId);
       }
+      reply.classList.remove("pending");
       reply.replaceChildren(...replyKids(res, cfg, sessionId));
       loadRecents();
-    } catch (e) { reply.replaceChildren(el("p", {class: "err"}, e.message)); }
+    } catch (e) { reply.classList.remove("pending"); reply.replaceChildren(el("p", {class: "err"}, e.message)); }
     send.disabled = false; box.focus({preventScroll: true});
   }
   box.addEventListener("input", () => { box.style.height = "auto"; box.style.height = box.scrollHeight + "px"; });
