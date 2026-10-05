@@ -180,9 +180,29 @@ text-align:left;white-space:nowrap;width:auto}
 .side-filter{margin:4px 16px 6px}
 .side-label{font-size:13px;color:var(--muted);padding:16px 20px 6px;white-space:nowrap}
 .recents{flex:1;overflow-y:auto;padding:0 0 8px}
-.recent{display:block;padding:7px 14px;margin:1px 8px;border-radius:999px;color:var(--fg);text-decoration:none;
+.recent-row{position:relative;display:flex;align-items:center;margin:1px 8px;border-radius:999px}
+.recent-row:hover,.recent-row:focus-within{background:var(--chip)}.recent-row.active{background:var(--blue-bg)}
+.recent{flex:1;min-width:0;display:block;padding:7px 4px 7px 14px;color:var(--fg);text-decoration:none;
 font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.recent:hover{background:var(--chip)}.recent.active{background:var(--blue-bg);font-weight:600}
+.recent-row.active .recent{font-weight:600}
+.recent-more{width:30px;height:30px;margin-right:4px;opacity:0}
+.recent-row:hover .recent-more,.recent-row:focus-within .recent-more,.recent-more[aria-expanded=true]{opacity:1}
+@media (hover:none){.recent-more{opacity:1}}
+.recent-more svg{width:18px;height:18px}
+.row-menu{position:fixed;z-index:60;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+box-shadow:0 10px 30px rgba(0,0,0,.25);padding:6px;min-width:170px}
+.row-menu button{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:9px 12px;border-radius:8px;
+background:none;border:0;color:var(--fg);font:inherit;font-size:14px;cursor:pointer;text-align:left}
+.row-menu button:hover,.row-menu button:focus{background:var(--chip)}
+.row-menu .danger{color:var(--red)}.row-menu svg{width:18px;height:18px}
+dialog.confirm{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--fg);
+padding:22px 24px 18px;max-width:440px;width:calc(100% - 32px);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+dialog.confirm::backdrop{background:rgba(0,0,0,.45)}
+dialog.confirm h3{margin:0 0 8px;font-size:19px}dialog.confirm p{margin:0 0 6px;color:var(--muted);font-size:14.5px}
+dialog.confirm .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+dialog.confirm .actions button{margin:0}
+button.ghost{background:none;color:var(--accent);border:1px solid var(--line)}
+button.danger{background:var(--red);color:var(--panel)}
 .recents .empty{color:var(--muted);font-size:13px;padding:4px 22px}
 .side-user{position:relative;margin-top:auto;display:flex;align-items:center;gap:8px;padding:10px 10px 12px 14px;
 border-top:1px solid var(--line)}
@@ -719,13 +739,72 @@ function currentChat() {
   const m = location.hash.match(/^#\/chat\/(chat-[0-9a-f]{12})$/);
   return m ? m[1] : null;
 }
+const svgIcon = (d, size = 24) => sv("svg", {viewBox: `0 0 ${size} ${size}`, fill: "none", stroke: "currentColor",
+  "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"}, sv("path", {d}));
+const I_DOTS = "M12 5.5h.01M12 12h.01M12 18.5h.01";
+const I_TRASH = "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2";
 function renderRecents() {
   const q = (document.getElementById("chat-filter").value || "").trim().toLowerCase();
   const list = CHATS.filter(c => !q || c.title.toLowerCase().includes(q));
   const cur = currentChat();
   document.getElementById("recents").replaceChildren(...(list.length
-    ? list.map(c => el("a", {class: "recent" + (c.id === cur ? " active" : ""), href: "#/chat/" + c.id, title: c.title}, c.title))
+    ? list.map(c => {
+        const more = el("button", {class: "icon-btn recent-more", "aria-label": `More options for ${c.title}`,
+          "aria-haspopup": "menu", "aria-expanded": "false", title: "More options"}, svgIcon(I_DOTS));
+        more.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); openRowMenu(more, c); });
+        return el("div", {class: "recent-row" + (c.id === cur ? " active" : "")},
+          el("a", {class: "recent", href: "#/chat/" + c.id, title: c.title}, c.title), more);
+      })
     : [el("div", {class: "empty"}, q ? "No matching chats" : "No conversations yet")]));
+}
+let ROW_MENU = null;
+function closeRowMenu() {
+  if (!ROW_MENU) return;
+  ROW_MENU.anchor.setAttribute("aria-expanded", "false");
+  ROW_MENU.node.remove(); ROW_MENU = null;
+}
+function openRowMenu(anchor, chat) {
+  const reopen = ROW_MENU && ROW_MENU.anchor === anchor;
+  closeRowMenu();
+  if (reopen) return;
+  const del = el("button", {class: "danger", role: "menuitem"}, svgIcon(I_TRASH), "Delete");
+  del.addEventListener("click", e => { e.stopPropagation(); closeRowMenu(); confirmDelete(chat); });
+  const node = el("div", {class: "row-menu", role: "menu", "aria-label": chat.title}, del);
+  document.body.append(node);
+  const r = anchor.getBoundingClientRect();
+  node.style.left = Math.min(r.left, window.innerWidth - node.offsetWidth - 8) + "px";
+  node.style.top = Math.min(r.bottom + 4, window.innerHeight - node.offsetHeight - 8) + "px";
+  anchor.setAttribute("aria-expanded", "true");
+  ROW_MENU = {node, anchor};
+  del.focus();
+}
+document.addEventListener("click", e => { if (ROW_MENU && !ROW_MENU.node.contains(e.target)) closeRowMenu(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeRowMenu(); });
+document.getElementById("recents").addEventListener("scroll", closeRowMenu);
+function confirmDelete(chat) {
+  const msg = el("p", {class: "err"});
+  const cancel = el("button", {class: "ghost", value: "cancel"}, "Cancel");
+  const ok = el("button", {class: "danger"}, "Delete");
+  const dlg = el("dialog", {class: "confirm", "aria-labelledby": "del-title"},
+    el("h3", {id: "del-title"}, "Delete chat?"),
+    el("p", {}, `"${chat.title}" will be removed from your Recents.`),
+    el("p", {}, "Its audit log is kept: the record of what was asked and answered can't be deleted."),
+    msg, el("div", {class: "actions"}, cancel, ok));
+  cancel.addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", () => dlg.remove());
+  ok.addEventListener("click", async () => {
+    ok.disabled = true; msg.textContent = "";
+    try {
+      await postJSON(`/api/chats/${chat.id}/delete`, {});
+      dlg.close();
+      CHATS = CHATS.filter(c => c.id !== chat.id);
+      if (currentChat() === chat.id) location.hash = "#/";
+      renderRecents();
+    } catch (e) { msg.textContent = e.message; ok.disabled = false; }
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+  cancel.focus();
 }
 async function loadRecents() {
   try { CHATS = await getJSON("/api/chats"); } catch (e) { CHATS = []; }

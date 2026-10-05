@@ -470,3 +470,31 @@ def test_chat_streams_what_gate_is_doing(tmp_path):
         assert "Finding this repo's test cases for each criterion" in c.statuses
     finally:
         c.close()
+
+
+def test_deleting_a_chat_removes_it_from_history_but_keeps_the_audit_log(tmp_path):
+    from stlc.audit import read_records, verify
+
+    c = Client(_console(tmp_path, agent_enabled=False))
+    other = Client(
+        _console(tmp_path, agent_enabled=False, identity=DemoSso("someone.else@everdemo.example"))
+    )
+    try:
+        sid = c.post("/api/chat", {"text": "story 169"})[1]["session_id"]
+        keep = c.post("/api/chat", {"text": "hello"})[1]["session_id"]
+        body = {}
+        assert c.post(f"/api/chats/{sid}/delete", body, {"X-STLC-Console": ""})[0] == 403
+        assert other.post(f"/api/chats/{sid}/delete", body)[0] == 404  # not theirs
+        assert c.post(f"/api/chats/{sid}/delete", body) == (200, {"deleted": sid})
+        assert [r["id"] for r in c.get("/api/chats")] == [keep]
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            c.get(f"/api/chats/{sid}")
+        assert exc.value.code == 404
+        assert c.post(f"/api/chats/{sid}/delete", body)[0] == 404  # already gone
+        log = tmp_path / "runs" / "_console" / f"{sid}.jsonl"
+        recs = read_records(log)
+        assert recs[-1].step == "conversation_deleted" and recs[-1].actor == HUMAN
+        assert verify(log).ok
+    finally:
+        c.close()
+        other.close()

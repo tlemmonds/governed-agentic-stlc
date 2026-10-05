@@ -549,6 +549,25 @@ class Console:
             raise ConsoleError(HTTPStatus.NOT_FOUND, "no such conversation")
         return conv
 
+    def delete_conversation(self, sid: str) -> None:
+        """Delete from the user's history. The chat's audit log is append-only and stays,
+        with the deletion recorded in it."""
+        who = self.signed_in()
+        with self._lock:
+            try:
+                conv = self.conv_store.delete(sid, who.login)
+            except (NotYours, ValueError):
+                conv = None  # someone else's conversation is simply not there
+            if conv is None:
+                raise ConsoleError(HTTPStatus.NOT_FOUND, "no such conversation")
+            self.chats.pop(sid, None)
+            AuditLog(self.runs_root / "_console" / f"{sid}.jsonl", sid).append(
+                "conversation_deleted",
+                who.actor,
+                event="record",
+                detail={"title": conv.get("title"), "turns": len(conv.get("turns", []))},
+            )
+
     def _agent_session(self, sid: str, turns: list[dict[str, Any]]) -> Any:
         """The live chat session, or one rebuilt from the saved turns (text only) after a
         restart, so GATE keeps the conversation's context. Its audit log continues."""
@@ -859,6 +878,10 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     raise ValueError
                 if parts == ["api", "chat"]:
                     self._chat_stream(body)
+                    return
+                if len(parts) == 4 and parts[:2] == ["api", "chats"] and parts[3] == "delete":
+                    console.delete_conversation(parts[2])
+                    self._json({"deleted": parts[2]})
                     return
                 if parts == ["api", "ask"]:
                     self._json(console.ask(str(body.get("text", ""))[:500]))

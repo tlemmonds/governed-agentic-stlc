@@ -4,7 +4,8 @@ One JSON file per conversation under ``runs/_console/conversations/``, owned by 
 login that started it: a user only ever lists or opens their own. A turn is stored after it
 succeeds (the user's text, redacted, and the reply with its cards), so a reopened conversation
 renders as it was. This is the display history; the hash-chained chat audit log next to it
-stays the record.
+stays the record. Deleting a conversation removes it from the history only: the audit log is
+append-only and is kept, with the deletion recorded in it.
 """
 
 from __future__ import annotations
@@ -79,6 +80,13 @@ class ConversationStore:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(conv, default=str), encoding="utf-8")
         os.replace(tmp, path)  # never a half-written conversation
+        return conv
+
+    def delete(self, sid: str, owner: str) -> dict[str, Any] | None:
+        """Remove the owner's conversation from the history; returns what was removed."""
+        conv = self.get(sid, owner)
+        if conv is not None:
+            self._path(sid).unlink(missing_ok=True)
         return conv
 
     def list(self, owner: str, limit: int = 100) -> list[dict[str, Any]]:
