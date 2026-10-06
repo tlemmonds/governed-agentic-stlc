@@ -14,6 +14,7 @@ from stlc.agents.analyse import Analysis
 from stlc.agents.classify import DefectDraft
 from stlc.agents.design import TestDesign
 from stlc.coverage.model import ParameterModel
+from stlc.defects import DefectAnalysis, DefectSnapshot
 from stlc.execution.backend import Observation
 from stlc.execution.reconcile import Reconciliation
 from stlc.findings import Finding
@@ -48,6 +49,8 @@ class PipelineState(BaseModel):
     brd: BrdRef | None = None
     rules_overrides: dict[str, str] = Field(default_factory=dict)
 
+    defects: DefectSnapshot | None = None  # D24: open defects, one snapshot per run
+    defect_analysis: DefectAnalysis | None = None  # where they block testability
     analysis: Analysis | None = None
     question: Question | None = None
     clarification: HumanDecision | None = None

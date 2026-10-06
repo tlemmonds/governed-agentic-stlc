@@ -29,9 +29,18 @@ from stlc.brd.requirements import BrdDocument
 from stlc.config import Rules, default_rules, load_scope
 from stlc.coverage.engine import CoverageEngine
 from stlc.coverage.model import ParameterModel, load_model
+from stlc.defects import (
+    DEFAULT_BLOCKER_MAX_SEVERITY,
+    DefectAnalysis,
+    DefectSource,
+    UncheckedSource,
+    load_paths,
+)
+from stlc.defects import analyse as analyse_defects
+from stlc.defects import dumps as defects_json
 from stlc.execution.backend import ExecutionBackend
 from stlc.execution.reconcile import reconcile as reconcile_all
-from stlc.findings import classify
+from stlc.findings import Finding, classify
 from stlc.gating import (
     GateResult,
     critical_ids,
@@ -77,6 +86,7 @@ class Deps:
     decisions: DecisionStore
     registry: ScenarioRegistry
     run_dir: Path
+    defects: DefectSource | None = None  # D24: the open-defect tracker
 
 
 class FailClosed(Exception):
@@ -175,6 +185,40 @@ def ingest_brd(state: PipelineState, deps: Deps) -> dict:
     return {"brd": ref, "model": model, "target_t": t}
 
 
+@node("ingest_defects")
+def ingest_defects(state: PipelineState, deps: Deps) -> dict:
+    """D24: snapshot the open defects and work out where they block testability. Code only:
+    no LLM maps a defect or decides what it blocks. Not checked is recorded, never 'none'."""
+    brd = _brd(state)
+    source = deps.defects or UncheckedSource("none", "no defect tracker is set for this run")
+    snapshot = source.snapshot(set(brd.requirements))
+    cfg = load_gating()["dimensions"].get("open_defects") or {}
+    analysis = analyse_defects(
+        snapshot,
+        {r.id for r in brd.requirements.values() if r.in_scope},
+        load_paths(),
+        int(cfg.get("blocker_max_severity", DEFAULT_BLOCKER_MAX_SEVERITY)),
+    )
+    _write(deps.run_dir / "defects.json", defects_json(snapshot))
+    deps.audit.append(
+        "ingest_defects",
+        "system",
+        event="tool_call",
+        output_hash=sha256_json(snapshot.model_dump(mode="json")),
+        brd_ids=sorted({r for d in snapshot.defects for r in d.requirements}),
+        detail={
+            "status": snapshot.status,
+            "source": snapshot.source,
+            "reason": snapshot.reason,
+            "open": len(snapshot.defects),
+            "blocked_paths": analysis.blocked_paths,
+            "known": analysis.known,
+            "unmapped": analysis.unmapped,
+        },
+    )
+    return {"defects": snapshot, "defect_analysis": analysis}
+
+
 @node("analyse")
 def analyse(state: PipelineState, deps: Deps) -> dict:
     brd = _brd(state)
@@ -222,7 +266,10 @@ def hitl_1(state: PipelineState, deps: Deps) -> dict:
         )
         return {"question": q, "clarification": stored, "rules_overrides": stored.applies}
 
-    ans = QuestionAnswer.model_validate(interrupt({"kind": "question", "question": q.model_dump()}))
+    payload = {"kind": "question", "question": q.model_dump()}
+    if state.defect_analysis:  # D24: the human sees the open-defect picture while answering
+        payload["defects"] = state.defect_analysis.model_dump(mode="json")
+    ans = QuestionAnswer.model_validate(interrupt(payload))
     if not is_human(ans.actor):
         raise FailClosed("a clarifying question can only be answered by a named human")
     if q.options and ans.answer not in {o.value for o in q.options}:
@@ -381,6 +428,7 @@ def plan_readiness(state: PipelineState, deps: Deps) -> dict:
         state.check_reports,
         gating,
         "plan",
+        state.defect_analysis,
     )
     deps.audit.append(
         "plan_readiness", "system", event="gate_result", detail=result.model_dump(mode="json")
@@ -546,6 +594,7 @@ def readiness_gate(state: PipelineState, deps: Deps) -> dict:
         state.check_reports,
         gating,
         "approved",
+        state.defect_analysis,
     )
     deps.audit.append(
         "readiness_gate", "system", event="gate_result", detail=result.model_dump(mode="json")
@@ -618,10 +667,24 @@ def _gating_inputs(state: PipelineState) -> tuple[dict, set[str]]:
     return gating, critical_ids(gating)
 
 
+def _known(f: Finding, by_kind: dict[str, str], defects: DefectAnalysis) -> Finding:
+    """The open defects that explain a finding: a product defect on a requirement with an open
+    defect, or any finding on a tier an open blocker cuts off. A label only: the
+    classification, and so the verdict, never changes because a defect is already known."""
+    ids: set[int] = set()
+    if f.classification == "PRODUCT_DEFECT":
+        ids |= set(defects.known_on(f.requirements))
+    tier = (f.source or "").split(":", 1)[0]
+    if tier in ("api", "ui") and f.scenario_id in by_kind:
+        ids |= set(defects.tier_blocked_by(by_kind[f.scenario_id], tier))
+    return f.model_copy(update={"known_defects": sorted(ids)}) if ids else f
+
+
 @node("classify_failures")
 def classify_failures(state: PipelineState, deps: Deps) -> dict:
     brd = _brd(state)
     gating, critical = _gating_inputs(state)
+    by_kind = {s.id: s.kind for s in state.scenarios}
     findings = classify(
         state.scenarios,
         state.reconciliation,
@@ -630,6 +693,8 @@ def classify_failures(state: PipelineState, deps: Deps) -> dict:
         critical,
         int(gating["dimensions"]["stability"]["max_retries"]),
     )
+    if state.defect_analysis:  # D24: label findings an open defect already explains
+        findings = [_known(f, by_kind, state.defect_analysis) for f in findings]
     counts: dict[str, int] = {}
     for f in findings:
         counts[f.classification] = counts.get(f.classification, 0) + 1
@@ -828,6 +893,12 @@ def build_bundle(state: PipelineState, deps: Deps) -> dict[str, Any]:
             "approved": state.readiness.model_dump(mode="json") if state.readiness else None,
             "returns": state.readiness_returns,
         },
+        "defects": {
+            "snapshot": state.defects.model_dump(mode="json") if state.defects else None,
+            "analysis": state.defect_analysis.model_dump(mode="json")
+            if state.defect_analysis
+            else None,
+        },
         "clarification": state.clarification.model_dump() if state.clarification else None,
         "open_questions": [
             a.model_dump() for a in (state.analysis.ambiguities if state.analysis else [])
@@ -892,6 +963,7 @@ def _after_coverage(s: PipelineState) -> str:
 
 ORDER = [
     ("ingest_brd", ingest_brd),
+    ("ingest_defects", ingest_defects),
     ("analyse", analyse),
     ("hitl_1", hitl_1),
     ("design", design),
@@ -918,7 +990,7 @@ def build_graph(checkpointer=None):
     for name, fn in ORDER:
         g.add_node(name, fn)
     g.add_edge(START, "ingest_brd")
-    linear = ["ingest_brd", "analyse", "hitl_1", "design"]
+    linear = ["ingest_brd", "ingest_defects", "analyse", "hitl_1", "design"]
     for a, b in zip(linear, linear[1:], strict=False):
         g.add_conditional_edges(a, _ok(b))
     g.add_conditional_edges("design", _ok("generation_checks"))

@@ -27,7 +27,7 @@ It is a reference architecture for a demo, not a production system.
 A LangGraph state machine is the only router; agents never call each other.
 
 ```text
-ingest_brd → analyse → hitl_1 → design → generation_checks
+ingest_brd → ingest_defects → analyse → hitl_1 → design → generation_checks
   → coverage_analysis ⇄ gap_fill → plan_readiness → hitl_2a
   → build_scenarios → readiness_gate → execute (API ∥ UI) → reconcile
   → classify_failures → build_rtm → confidence_gate → verdict
@@ -37,10 +37,11 @@ ingest_brd → analyse → hitl_1 → design → generation_checks
 | Layer | What it does | Where |
 | --- | --- | --- |
 | Spec | BRD snapshot parsed into requirements keyed by the BRD's own IDs | `src/stlc/brd/`, `fixtures/brd/` |
+| Open defects | Open ADO bugs mapped to requirements by rule; where they block a test route (D24) | `defects.py`, `config/dependencies.yaml` |
 | Oracle | Underwriting and money math as pure `Decimal` functions | `src/stlc/oracle/`, `config/rules.yaml` |
 | Design | LLM proposes parameter assignments (no expected values); checked, then gap-filled to t-way coverage | `src/stlc/agents/`, `src/stlc/coverage/` |
 | Execution | API matrix and Kane-authored UI flows on HyperExecute (Chrome + WebKit), or recorded replay | `src/stlc/execution/` |
-| Confidence | Readiness gate on the plan before execution (D21); then reconcile UI = API = oracle, classify, RTM, gate | `reconcile.py`, `findings.py`, `rtm.py`, `gating.py` |
+| Confidence | Readiness gate on the plan before execution (D21, open defects D24); then reconcile UI = API = oracle, classify, RTM, gate | `reconcile.py`, `findings.py`, `rtm.py`, `gating.py` |
 | Governance | HITL gates, decisions file, attestations, audit log, report | `hitl.py`, `audit.py`, `src/stlc/report/` |
 
 **The verdict.** The gate evaluates each dimension separately (requirement coverage, attestation,
@@ -60,7 +61,8 @@ clears. A trigger the config does not list counts as hard.
 | `MISSING_EVIDENCE` | Evidence that should exist does not | RED |
 | `TOOL_DISAGREEMENT` | Kane and Playwright read different values | RED on critical requirements |
 
-Defects are drafted, never filed.
+Defects are drafted, never filed. A finding that an open ADO bug already explains is labelled with
+it (D24); the label never changes the class or the verdict.
 
 ## Quick start
 
@@ -223,6 +225,7 @@ stlc audit verify <run-id>
 | `stlc demo run [--bugs P] [--mode replay\|live] [--spec-version V] [--auto-approve]` | One governed run (default: replay, `none`) |
 | `stlc demo suite [--approver NAME]` | Replay all four demo scenarios, then the impact demo |
 | `stlc demo record --bugs P` | Run live under a preset and save the evidence as replay fixtures |
+| `stlc demo seed-defects` | Create the `[SYNTHETIC]` demo bugs in Azure DevOps (D24; PAT needs Read & Write) |
 | `stlc console [--port N] [--allow-live]` | Web console: runs, event stream, checkpoints, reports |
 | `stlc impact --change K=V [--run ID] [--verbose] [--json PATH]` | Rule-change impact and re-run set |
 | `stlc run …` / `stlc resume <run-id>` | Low-level run; resume a run parked at a human checkpoint |
@@ -257,12 +260,13 @@ It refuses to save a baseline with missing evidence.
 
 ```text
 config/      rules.yaml (oracle constants) · gating.yaml · scope.yaml · criteria.yaml · model.yaml · scenarios.yaml
+             dependencies.yaml (testability paths) · story_links.yaml
 fixtures/    brd/ snapshots · replay/<preset>/ recorded evidence · decisions/ owner decisions · llm/ fixtures
 scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D23) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D24) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 

@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-BUNDLE_SCHEMA_VERSION = 3
+BUNDLE_SCHEMA_VERSION = 4
 
 CSS = """
 :root{--bg:#fbfbfa;--panel:#fff;--fg:#17191c;--muted:#5b6169;--line:#d9dcdf;
@@ -189,6 +189,61 @@ def _gate(bundle: dict) -> str:
     return head + _table(["dimension", "status", "triggers", "reasons"], rows)
 
 
+def _bugs(ids: list[int]) -> str:
+    return ", ".join(f"#{i}" for i in ids)
+
+
+def _open_defects(bundle: dict) -> str:
+    d = bundle.get("defects") or {}
+    snap, an = d.get("snapshot"), d.get("analysis")
+    if not snap:
+        return "<p class=muted>No open-defect check ran (this run predates D24).</p>"
+    if snap["status"] == "not_checked":
+        return (
+            f"<p>{_chip('not checked', 'soft')} <b>Open defects were not checked</b> "
+            f"({_e(snap['source'])}: {_e(snap['reason'])}). A defect that blocks testing "
+            "cannot be ruled out; this is never read as 'no open defects'.</p>"
+        )
+    defects = snap.get("defects") or []
+    head = (
+        f"<p>{len(defects)} open defect(s) in {_e(snap['source'])} at {_e(snap['taken_at'])} "
+        f"(open states: {_e(', '.join(snap.get('open_states', [])))}). Severity "
+        f"{_e(an['blocker_max_severity'])} or worse blocks testability; a defect with no "
+        "severity counts as a blocker. Mapping and impact are computed, never drafted by an "
+        "LLM.</p>"
+    )
+    if not defects:
+        return head
+    impact = {i["defect"]: i for i in an["impacts"]}
+    labels = an.get("path_labels", {})
+    rows = []
+    for x in defects:
+        i = impact.get(x["id"], {})
+        what = []
+        if i.get("blocker") and i.get("paths"):
+            what += [f"<b>blocks</b> {_e(labels.get(p, p))}" for p in i["paths"]]
+        if i.get("requirements"):
+            what.append("known defect on " + " ".join(_chip(r) for r in i["requirements"]))
+        if i.get("unmapped"):
+            what.append("<b>unmapped</b>: a human must map it")
+        rows.append(
+            [
+                _e(f"#{x['id']}"),
+                _e(x["title"]),
+                _chip(x.get("severity") or "no severity", "hard" if i.get("blocker") else "soft"),
+                _e(x["state"]),
+                (" ".join(_chip(r) for r in x["requirements"]) or "<span class=muted>-</span>")
+                + (
+                    f"<br><span class=muted>via {_e(', '.join(x['mapped_from']))}</span>"
+                    if x.get("mapped_from")
+                    else ""
+                ),
+                "<br>".join(what) or "<span class=muted>none in scope</span>",
+            ]
+        )
+    return head + _table(["bug", "title", "severity", "state", "maps to", "impact"], rows)
+
+
 def _readiness(bundle: dict) -> str:
     r = bundle.get("readiness") or {}
     plan, approved = r.get("plan"), r.get("approved")
@@ -262,6 +317,7 @@ def _findings(bundle: dict) -> str:
                 else "<span class=muted>-</span>",
                 _ui_cell(f["ui"], f["oracle"]) or "<span class=muted>-</span>",
                 {True: "yes", False: "<b>no</b>", None: "-"}[f["ui_equals_api"]],
+                _e(_bugs(f.get("known_defects") or [])) or "<span class=muted>new</span>",
             ]
             for f in defects
         ]
@@ -272,7 +328,8 @@ def _findings(bundle: dict) -> str:
             "UI = API flags the case a UI-to-API reconcile alone would miss.</p>"
         )
         table = _table(
-            ["scenario", "requirements", "field", "oracle", "API", "UI", "UI = API"], rows
+            ["scenario", "requirements", "field", "oracle", "API", "UI", "UI = API", "open bug"],
+            rows,
         )
         parts.append(table if len(rows) <= 12 else _details(f"Show all {len(rows)}", table, True))
 
@@ -305,7 +362,12 @@ def _findings(bundle: dict) -> str:
                 _e(f["scenario_id"]),
                 _chip(f["classification"]),
                 " ".join(_chip(r) for r in f["requirements"]),
-                _e(f["reason"]),
+                _e(f["reason"])
+                + (
+                    f" <b>(explained by open {_e(_bugs(f['known_defects']))})</b>"
+                    if f.get("known_defects")
+                    else ""
+                ),
             ]
             for f in other
         ]
@@ -563,6 +625,7 @@ def render_html(bundle: dict[str, Any]) -> str:
     title = f"Release confidence · {run['run_id']}"
     sections = [
         ("Gate", _gate(bundle)),
+        ("Open defects", _open_defects(bundle)),
         ("Readiness before execution", _readiness(bundle)),
         ("Findings", _findings(bundle)),
         ("Requirements traceability", _rtm(bundle)),

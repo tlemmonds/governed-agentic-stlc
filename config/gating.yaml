@@ -2,7 +2,7 @@
 # gating.py evaluates each dimension independently. Every trigger it can raise is listed
 # below as a hard blocker (any one => RED) or a soft threshold (=> YELLOW); a trigger not
 # listed here is treated as a hard blocker (fail closed). D13 covers the stability and
-# evidence-gap triggers, D8 the attestation one.
+# evidence-gap triggers, D8 the attestation one, D24 the open-defect ones.
 
 risk_tiers:
   critical: [BR-03, BR-05, BR-07, AC-02, AC-01]
@@ -16,6 +16,9 @@ dimensions:
   stability: {max_flaky_rate: 0.05, max_retries: 1}
   review: {max_edit_rate_soft: 0.40}
   generation_checks: {must_pass: true}
+  # D24: severity 1 (Critical) and 2 (High) block testability; 3-4 are known-defect risks.
+  # A defect with no stated severity counts as a blocker (fail closed).
+  open_defects: {blocker_max_severity: 2}
 hard_blockers:
   - requirement_without_evidence
   - orphan_scenario
@@ -34,3 +37,11 @@ soft_thresholds:
   - spec_undetermined
   - attestation_pending
   - tool_disagreement
+  # D24 forecasts from open defects. Soft: a known defect is not a plan error a HITL-2a edit
+  # can fix, so it informs the human (who may reject) instead of stopping every run; the
+  # final gate still judges the evidence that actually comes back (missing is never a pass).
+  - open_defect_blocks_scenario
+  - open_defect_blocks_tier
+  - known_open_defect
+  - unmapped_open_defect
+  - open_defects_not_checked

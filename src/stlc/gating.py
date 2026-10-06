@@ -7,6 +7,8 @@ dimension raises anything.
 
 :func:`readiness` applies the same rules to the plan before execution (D21), so a gap is
 found while it can still be fixed; :func:`evaluate` judges the results after execution.
+Readiness also judges the open defects found in the Understand phase (D24): where a known
+defect blocks a scenario's route to the AUT, before any time is spent executing it.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from stlc.config import config_dir
+from stlc.defects import DefectAnalysis
 from stlc.findings import Finding
 from stlc.generation_checks import CheckReport
 from stlc.hitl import AUTO_ACTOR
@@ -300,6 +303,71 @@ def evaluate(
     )
 
 
+def _open_defects(defects: DefectAnalysis, scenarios: list[Scenario]) -> Dimension:
+    """D24: what the open defects do to this plan's testability (readiness only)."""
+    d = Dimension(name="open_defects")
+    if defects.status == "not_checked":
+        d.triggers.append("open_defects_not_checked")
+        d.reasons.append(
+            f"open defects were not checked ({defects.source}: {defects.reason}), so a "
+            "defect that blocks testing cannot be ruled out"
+        )
+        return d
+    blocked_all, blocked_tier, known = [], [], []
+    for s in scenarios:
+        by_tier = {t: defects.tier_blocked_by(s.kind, t) for t in s.tiers}
+        hit = {t: ids for t, ids in by_tier.items() if ids}
+        ids = sorted({i for v in hit.values() for i in v})
+        if hit and len(hit) == len(s.tiers):
+            blocked_all.append((s.id, ids))
+        elif hit:
+            blocked_tier.append((s.id, sorted(hit), ids))
+        k = defects.known_on(s.covers)
+        if k:
+            known.append((s.id, k))
+    d.metrics = {
+        "open": defects.open,
+        "blocked_paths": defects.blocked_paths,
+        "scenarios_blocked": len(blocked_all),
+        "scenarios_tier_blocked": len(blocked_tier),
+        "scenarios_on_known_defects": len(known),
+        "unmapped": defects.unmapped,
+    }
+
+    def bugs(ids: list[int]) -> str:
+        return ", ".join(f"#{i}" for i in ids)
+
+    if blocked_all:
+        d.triggers.append("open_defect_blocks_scenario")
+        d.reasons.append(
+            f"{len(blocked_all)} scenario(s) cannot reach the AUT on any tier because an open "
+            "blocker defect sits on their route: "
+            + _list([f"{sid} ({bugs(ids)})" for sid, ids in blocked_all])
+        )
+    if blocked_tier:
+        d.triggers.append("open_defect_blocks_tier")
+        d.reasons.append(
+            f"{len(blocked_tier)} scenario(s) lose a tier to an open blocker defect, so that "
+            "tier gives no evidence; the other tier still tests them: "
+            + _list([f"{sid} {'/'.join(t)} ({bugs(ids)})" for sid, t, ids in blocked_tier])
+        )
+    if known:
+        d.triggers.append("known_open_defect")
+        reqs = sorted(defects.known)
+        d.reasons.append(
+            f"{len(known)} scenario(s) test requirement(s) with an open defect "
+            f"({_list([f'{r} {bugs(defects.known[r])}' for r in reqs])}): expect them to fail "
+            "for a known reason"
+        )
+    if defects.unmapped_blockers:
+        d.triggers.append("unmapped_open_defect")
+        d.reasons.append(
+            f"open blocker defect(s) {bugs(defects.unmapped_blockers)} name no BRD requirement, "
+            "so GATE cannot tell what they block: a human must map them"
+        )
+    return d
+
+
 # Dimensions that need execution evidence; the readiness gate cannot judge them (D21).
 AFTER_EXECUTION = ("execution_evidence", "stability", "tool_agreement")
 
@@ -312,12 +380,14 @@ def readiness(
     check_reports: list[CheckReport],
     gating: dict,
     stage: Literal["plan", "approved"],
+    defects: DefectAnalysis | None = None,
 ) -> GateResult:
     """The readiness gate (D21): the same gating.yaml, judged on the plan before execution.
 
     ``rtm`` is the planned matrix (``build_rtm(..., planned=True)``). The verdict is a ceiling:
     the best the run can get once it executes. ``plan`` is judged on the proposed set before
     HITL-2a (no review yet); ``approved`` on the set the human approved, after build_scenarios.
+    ``defects`` is the Understand phase's open-defect analysis (D24), when the run took one.
     """
     dims = gating["dimensions"]
     out: list[Dimension] = [_requirement_coverage(rtm, dims, planned=True)]
@@ -332,6 +402,8 @@ def readiness(
             f"nothing to check them against: {_list(und)}"
         )
     out.append(d)
+    if defects is not None:
+        out.append(_open_defects(defects, scenarios))
     human = False
     if stage == "approved":
         rev, human = _review(review, dims)

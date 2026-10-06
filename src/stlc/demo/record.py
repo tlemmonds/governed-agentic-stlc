@@ -1,6 +1,7 @@
 """``demo record --bugs <preset>``: run the pipeline LIVE under a preset and save the evidence
 as replay fixtures (``fixtures/replay/<preset>/``). Replay plays back only what the real AUT
-and the real TestMu tooling produced; nothing is synthesized.
+and the real TestMu tooling produced; nothing is synthesized. The run's open-defect snapshot
+(D24) is kept too, so a replay judges testability against the defects open at record time.
 """
 
 from __future__ import annotations
@@ -40,6 +41,11 @@ def save_fixtures(bundle_path: Path, preset: str, extra: dict, root: Path = REPL
     dest.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(redact({**o, "source": "replay"}), sort_keys=True) for o in obs]
     (dest / "observations.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    snap = (bundle.get("defects") or {}).get("snapshot")
+    if snap and snap.get("status") == "checked":
+        (dest / "defects.json").write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+    else:  # never replay a stale snapshot from an earlier recording
+        (dest / "defects.json").unlink(missing_ok=True)
     statuses: dict[str, int] = {}
     for r in bundle["reconciliation"]:
         statuses[r["status"]] = statuses.get(r["status"], 0) + 1

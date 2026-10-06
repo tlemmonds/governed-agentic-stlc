@@ -281,22 +281,51 @@ class AdoStories:
             **kw,
         )
 
-    def get(self, work_item_id: int, known_ids: set[str] | None = None) -> Story:
-        path = f"/{self.project}/_apis/wit/workitems/{int(work_item_id)}"
+    def call(self, method: str, path: str, *, not_found: str = "", **kw: Any) -> Any:
+        """One REST call; any refusal or outage is a StoryError (never an empty answer)."""
+        kw.setdefault("params", {})["api-version"] = API_VERSION
         try:
-            r = self.client.get(path, params={"api-version": API_VERSION})
+            r = self.client.request(method, path, **kw)
         except httpx.HTTPError as exc:
             raise StoryError(f"Azure DevOps unreachable: {type(exc).__name__}") from exc
-        if r.status_code == 404:
-            raise StoryNotFound(f"work item {work_item_id} not found in {self.project}")
+        if r.status_code == 404 and not_found:
+            raise StoryNotFound(not_found)
         if r.status_code in (203, 302, 401, 403):
             raise StoryError(
                 f"Azure DevOps refused the request (HTTP {r.status_code}): check ADO_PAT "
-                "(needs Work Items: Read) and ADO_ORG_URL"
+                "(needs Work Items: Read; Read & Write to seed demo bugs) and ADO_ORG_URL"
             )
-        if r.status_code != 200:
+        if r.status_code not in (200, 201):
             raise StoryError(f"Azure DevOps returned HTTP {r.status_code}")
-        return to_story(r.json(), known_ids)
+        return r.json()
+
+    def get(self, work_item_id: int, known_ids: set[str] | None = None) -> Story:
+        item = self.call(
+            "GET",
+            f"/{self.project}/_apis/wit/workitems/{int(work_item_id)}",
+            not_found=f"work item {work_item_id} not found in {self.project}",
+        )
+        return to_story(item, known_ids)
+
+    def query(self, wiql: str) -> list[int]:
+        """Work item IDs matching a WIQL query (scoped to this project)."""
+        res = self.call("POST", f"/{self.project}/_apis/wit/wiql", json={"query": wiql})
+        return [int(w["id"]) for w in res.get("workItems", [])]
+
+    def items(self, ids: list[int], relations: bool = False) -> list[dict[str, Any]]:
+        """Raw work items, 200 per request (the API's batch limit)."""
+        out: list[dict[str, Any]] = []
+        for i in range(0, len(ids), 200):
+            params: dict[str, Any] = {"ids": ",".join(str(x) for x in ids[i : i + 200])}
+            if relations:
+                params["$expand"] = "relations"
+            out += self.call("GET", "/_apis/wit/workitems", params=params).get("value", [])
+        return out
+
+    def state_categories(self, work_item_type: str) -> dict[str, str]:
+        """State name -> category (Proposed, InProgress, Resolved, Completed, Removed)."""
+        res = self.call("GET", f"/{self.project}/_apis/wit/workitemtypes/{work_item_type}/states")
+        return {s["name"]: s.get("category", "") for s in res.get("value", [])}
 
     def close(self) -> None:
         self.client.close()

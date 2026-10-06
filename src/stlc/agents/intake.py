@@ -52,6 +52,13 @@ team's own manual and Kane-authored test cases, kept in Test Manager; look them 
 get_test_manager_cases. They are not the pipeline's scenarios (SC-###) and never decide a \
 verdict: report them as what the team has in Test Manager, with their status.
 
+Open defects are Azure DevOps Bugs; read them with get_open_defects. GATE maps each to BRD \
+requirements by rule (IDs in the bug, or its linked story) and works out what it blocks: a \
+blocker-severity bug on a testability path (for example servicing sign-in) cuts off a test \
+tier; a bug on a requirement is a known defect its tests are expected to hit; a bug that maps \
+to nothing needs a human to map it. Report exactly that; never guess a mapping yourself. Bugs \
+titled [SYNTHETIC] were seeded for a demo and are not observed product behaviour.
+
 Runs record an AUT bug preset. 'none' is the clean AUT; 'demo-red' and 'flaky' are \
 demonstration runs with defects deliberately injected into the AUT. When you cite a status or \
 finding, name the run and its preset, and never present a defect from a demo preset as the \
@@ -133,6 +140,22 @@ TOOLS: list[dict[str, Any]] = [
         ["ids", "query"],
     ),
     _tool(
+        "get_open_defects",
+        "Read the open Azure DevOps Bugs and their computed testability impact: severity, "
+        "the BRD requirements each maps to (and how), whether it blocks a testability path "
+        "(which tier and flow), the requirements it is a known defect on, and whether it is "
+        "unmapped. Pass requirement IDs to see only the bugs on them (unmapped bugs are always "
+        "included), or an empty list for all. Read-only.",
+        {
+            "requirements": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "BRD requirement IDs such as FR-S1; may be empty for all.",
+            }
+        },
+        ["requirements"],
+    ),
+    _tool(
         "list_runs",
         "List recent governed runs: id, mode, spec version, status, proposed and final "
         "verdict, who signed, and the story it was started for.",
@@ -195,6 +218,9 @@ def tool_status(name: str, args: dict[str, Any]) -> str:
     if name == "get_test_manager_cases":
         what = _few(args.get("ids") or []) or f"'{str(args.get('query') or '')[:60]}'"
         return f"Searching TestMu Test Manager for {what}"
+    if name == "get_open_defects":
+        reqs = _few(args.get("requirements") or [])
+        return "Checking Azure DevOps for open defects" + (f" on {reqs}" if reqs else "")
     if name == "list_runs":
         return "Looking through recent runs"
     if name == "get_run_summary":
@@ -261,6 +287,9 @@ class IntakeAgent:
             if not ids and not query:
                 raise ToolError("give ids, a query, or both")
             return ctx.test_manager_lookup(ids, str(query) if query else None)
+        if name == "get_open_defects":
+            ids = [str(i).upper().strip() for i in args.get("requirements") or []][:30]
+            return ctx.open_defects(ids or None)
         if name == "list_runs":
             limit = max(1, min(int(args.get("limit", 10)), 25))
             return {"runs": [_run_brief(r) for r in ctx.runs()[:limit]]}

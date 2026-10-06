@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from stlc.audit import AuditLog, sha256_json
 from stlc.config import REPO_ROOT
 from stlc.coverage.engine import get_engine
+from stlc.defects import DefectSource, FixtureSource, UncheckedSource
 from stlc.execution.backend import ExecutionBackend
 from stlc.execution.replay import REPLAY_DIR, ReplayBackend
 from stlc.graph import Deps, build_graph
@@ -43,6 +44,7 @@ def _checkpoint_types() -> list[tuple[str, str]]:
     from stlc.agents.classify import DefectDraft
     from stlc.agents.design import DesignedCase, ParamValue, TestDesign
     from stlc.coverage.model import Condition, Constraint, ParameterModel
+    from stlc.defects import DefectAnalysis, DefectImpact, DefectSnapshot, OpenDefect
     from stlc.execution.backend import Observation
     from stlc.execution.reconcile import FieldCheck, Reconciliation
     from stlc.findings import Finding
@@ -63,6 +65,10 @@ def _checkpoint_types() -> list[tuple[str, str]]:
         Condition,
         Constraint,
         ParameterModel,
+        DefectAnalysis,
+        DefectImpact,
+        DefectSnapshot,
+        OpenDefect,
         Observation,
         FieldCheck,
         Reconciliation,
@@ -140,6 +146,19 @@ def _backend(cfg: RunConfig) -> ExecutionBackend:
     )
 
 
+def _defects(cfg: RunConfig) -> DefectSource:
+    """D24: a live run reads Azure DevOps; a replay run its fixture set's recorded snapshot."""
+    if cfg.mode == "replay":
+        return FixtureSource(Path(cfg.replay_root) / (cfg.fixture_set or "") / "defects.json")
+    import os
+
+    if not all(os.environ.get(k) for k in ("ADO_ORG_URL", "ADO_PROJECT", "ADO_PAT")):
+        return UncheckedSource("azure-devops", "Azure DevOps is not configured")
+    from stlc.stories.ado_defects import AdoDefectSource
+
+    return AdoDefectSource.from_env()
+
+
 def _deps(cfg: RunConfig, run_dir: Path, audit: AuditLog) -> Deps:
     return Deps(
         audit=audit,
@@ -149,6 +168,7 @@ def _deps(cfg: RunConfig, run_dir: Path, audit: AuditLog) -> Deps:
         decisions=DecisionStore(Path(cfg.decisions_path)),
         registry=ScenarioRegistry(Path(cfg.registry_path)),
         run_dir=run_dir,
+        defects=_defects(cfg),
     )
 
 

@@ -308,6 +308,23 @@ def demo_record(
     console.print(f"[green]recorded[/] {dest}")
 
 
+@demo_app.command("seed-defects")
+def demo_seed_defects() -> None:
+    """Create the synthetic [SYNTHETIC] Bugs in Azure DevOps that the D24 demo analyses."""
+    import os
+
+    from stlc.demo.seed_defects import seed
+    from stlc.stories.ado import AdoStories, StoryError
+
+    _load_dotenv()
+    try:
+        for line in seed(AdoStories.from_env(), os.environ.get("ADO_ORG_URL", "")):
+            console.print(escape(line))
+    except StoryError as exc:
+        console.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(2) from exc
+
+
 @app.command("resume")
 def resume_cmd(
     run_id: str,

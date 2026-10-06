@@ -119,6 +119,7 @@ class Console:
         story_links: dict[int, dict] | None = None,  # default: config/story_links.yaml
         identity: IdentityProvider | None = None,  # default: demo SSO from .env
         test_manager: Any = None,  # a TestManager-like source; from .env on first use
+        defects: Any = None,  # a DefectSource (D24); Azure DevOps Bugs from .env on first use
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -141,6 +142,8 @@ class Console:
         self.chats: dict[str, Any] = {}
         self.identity = identity if identity is not None else DemoSso.from_env()
         self._tm = test_manager
+        self._defects = defects
+        self._defect_cache: tuple[float, Any] | None = None
         self.conv_store = ConversationStore(self.runs_root / "_console" / "conversations")
 
     # --- reading -------------------------------------------------------------------------
@@ -353,6 +356,8 @@ class Console:
         latest = self._latest_bundle()
         say("Finding this repo's test cases for each criterion")
         cases = self.test_cases(story, latest)
+        say("Checking Azure DevOps for open defects on these requirements")
+        defects = self.open_defects(story.requirements) if story.requirements else None
         tc = tc_ids(" ".join([story.description, *story.acceptance_criteria]))
         if tc:
             say(
@@ -365,9 +370,77 @@ class Console:
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
             "test_cases": cases,
             "test_manager": self.test_manager_cases(tc),
+            "open_defects": defects,
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
             "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
+        }
+
+    def _defect_source(self) -> Any:
+        if self._defects is None:
+            from stlc.defects import UncheckedSource
+            from stlc.stories.ado_defects import AdoDefectSource
+
+            try:
+                ado = self._stories if self._stories is not None else AdoStories.from_env()
+                self._defects = AdoDefectSource(ado, self.story_links)
+            except StoryNotConfigured as exc:
+                self._defects = UncheckedSource("azure-devops", str(exc))
+        return self._defects
+
+    def open_defects(self, requirements: list[str] | None = None) -> dict[str, Any]:
+        """D24: open defects and where they block testability, as a run would compute it.
+        Read-only. With ``requirements``, only the defects on them (and the unmapped ones,
+        which could be on anything). A snapshot is reused for a minute."""
+        import time
+
+        from stlc.defects import analyse, load_paths
+        from stlc.gating import load_gating
+
+        now_ = time.monotonic()
+        if self._defect_cache is None or now_ - self._defect_cache[0] > 60:
+            from stlc.brd import ingest
+
+            brd = ingest("current")
+            try:
+                snap = self._defect_source().snapshot(set(brd.requirements))
+            except Exception as exc:  # noqa: BLE001 - the story still shows, "not checked"
+                from stlc.defects import not_checked
+
+                snap = not_checked("azure-devops", f"defect lookup failed: {type(exc).__name__}")
+            cfg = load_gating()["dimensions"].get("open_defects") or {}
+            an = analyse(
+                snap,
+                {r.id for r in brd.requirements.values() if r.in_scope},
+                load_paths(),
+                int(cfg.get("blocker_max_severity", 2)),
+            )
+            self._defect_cache = (now_, (snap, an))
+        snap, an = self._defect_cache[1]
+        impact = {i.defect: i for i in an.impacts}
+        want = set(requirements or [])
+        rows = []
+        for d in snap.defects:
+            i = impact[d.id]
+            if want and not (want & set(d.requirements)) and not i.unmapped:
+                continue
+            rows.append(
+                {
+                    **d.model_dump(exclude={"unknown_ids"}),
+                    "blocker": i.blocker,
+                    "blocks": [an.path_labels.get(p, p) for p in i.paths] if i.blocker else [],
+                    "on_paths": [an.path_labels.get(p, p) for p in i.paths],
+                    "known_on": i.requirements,
+                    "unmapped": i.unmapped,
+                }
+            )
+        return {
+            "status": snap.status,
+            "source": snap.source,
+            "reason": snap.reason,
+            "taken_at": snap.taken_at,
+            "blocker_max_severity": an.blocker_max_severity,
+            "defects": rows,
         }
 
     def _test_manager(self) -> Any:

@@ -498,3 +498,52 @@ def test_deleting_a_chat_removes_it_from_history_but_keeps_the_audit_log(tmp_pat
     finally:
         c.close()
         other.close()
+
+
+def test_story_card_shows_the_open_defects_on_its_requirements(tmp_path):
+    """D24: open bugs on the story's requirements (and unmapped ones), with their computed
+    impact; a defect source that fails leaves the story readable, marked not checked."""
+    from stlc.defects import DefectSnapshot, OpenDefect
+
+    class Defects:
+        def snapshot(self, known_ids):
+            return DefectSnapshot(
+                status="checked",
+                source="test",
+                taken_at="t",
+                defects=[
+                    OpenDefect(
+                        id=1,
+                        title="Fee",
+                        state="New",
+                        severity="3 - Medium",
+                        requirements=["FR-S5"],
+                    ),
+                    OpenDefect(
+                        id=2,
+                        title="Sign in",
+                        state="New",
+                        severity="2 - High",
+                        requirements=["FR-S1"],
+                    ),
+                    OpenDefect(id=3, title="Odd", state="New", severity="2 - High"),
+                ],
+            )
+
+    od = _console(tmp_path, defects=Defects()).ask_story(169)["open_defects"]
+    rows = {d["id"]: d for d in od["defects"]}
+    assert set(rows) == {1, 3}  # #2 is on FR-S1, not on this story's requirements
+    assert rows[1]["known_on"] == ["FR-S5"] and not rows[1]["blocker"]
+    assert rows[3]["unmapped"] and rows[3]["blocker"]
+    assert {d["id"] for d in _console(tmp_path, defects=Defects()).open_defects()["defects"]} == {
+        1,
+        2,
+        3,
+    }
+
+    class Broken:
+        def snapshot(self, known_ids):
+            raise RuntimeError("boom")
+
+    od = _console(tmp_path, defects=Broken()).ask_story(169)["open_defects"]
+    assert od["status"] == "not_checked" and od["defects"] == []

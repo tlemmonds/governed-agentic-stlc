@@ -1,0 +1,29 @@
+# Testability paths (D24): the flows a test tier must pass through to reach what it tests.
+# Owner-maintained, like rules.yaml. An open blocker-severity defect on a path's requirements
+# blocks every scenario of the listed kinds on the listed tiers; the readiness gate then flags
+# it before anything executes. The BRD does not encode these routes: each one is taken from
+# how this repo's runners drive the AUT (cited per path), so change it when a runner changes.
+#
+# kinds: scenario kinds (scenarios.py) routed through the path; "*" means every kind.
+# tiers: api (direct REST calls) and/or ui (the browser, Kane + Playwright).
+paths:
+  apply_ui:
+    label: "Apply wizard (UI): /apply, prefilled by persona"
+    requirements: [FR-O1, FR-O2, FR-O3, FR-O5, FR-O6]
+    tiers: [ui]
+    kinds: [underwriting, persona_flow]          # kane_adapter: "Go to /apply?persona=..."
+  bank_link_ui:
+    label: "Plaid sandbox bank link (UI)"
+    requirements: [FR-O4]
+    tiers: [ui]
+    kinds: [persona_flow]                        # kane_adapter: 'bank-continue' after RFAI
+  sign_in_ui:
+    label: "Servicing sign-in and dashboard (UI)"
+    requirements: [FR-S1, FR-S2, FR-S3]
+    tiers: [ui]
+    kinds: [cash_advance, cash_advance_double_confirm, payment]   # kane_adapter: 'login'
+  clean_state:
+    label: "Admin reset to the golden seed (before live scenarios)"
+    requirements: [FR-A3, NFR-05]
+    tiers: [api, ui]
+    kinds: ["*"]                                 # aut/client: /api/admin/reset, loan reset
