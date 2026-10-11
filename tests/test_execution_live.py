@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -422,7 +423,7 @@ def test_patches_apply_and_remove_credentials_from_command_lines(tmp_path, in_re
     assert "KANE_AUTH_MODE" in replay and "KANE_AUTH_MODE" in record
     assert "HE_AUTH_MODE" in agent and 'cmd = [cli, "--config", "hyperexecute.yaml"]' in agent
     for f in ("kane_replay.py", "kane_record.py", "agent.py"):
-        subprocess.run(["python", "-m", "py_compile", str(d / "ci" / f)], check=True)
+        subprocess.run([sys.executable, "-m", "py_compile", str(d / "ci" / f)], check=True)
 
 
 def test_vendored_tree_itself_is_unpatched():
