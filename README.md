@@ -173,17 +173,28 @@ It opens on **"What would you like to test today?"**. Type something like *"I wo
 user story 169"*, and the console:
 
 1. fetches that work item from Azure DevOps (set `ADO_ORG_URL`, `ADO_PROJECT`, `ADO_PAT` in `.env`;
-   the PAT needs Work Items: Read);
-2. shows its title, description and tags, and under **each acceptance criterion** the test cases
-   already in this repo that cover it: the scenarios (`SC-###`) for the BRD requirements the
-   criterion links to, with expected values, tier and latest result (labelled with that run's bug
-   preset). Links come from BRD IDs named in the story, or from `config/story_links.yaml` for
-   stories that don't name them (story 169 today). Nothing creates test cases;
-3. lists the **TestMu AI Test Manager** cases the story cites (`TC-#####`), read from the
-   "EverDemo Lending" project with the `LT_USERNAME`/`LT_ACCESS_KEY` the live tier already uses:
-   status, automation status, folder, tags, description, preconditions and a link. Read-only, and
-   shown alongside the pipeline's scenarios; they never decide the verdict (D22);
-4. offers **Test this story**: a governed run that puts that story's requirements and findings first.
+   the PAT needs Work Items: Read) and shows it as a card in four numbered sections;
+2. **User story**: title, description, tags, acceptance criteria and the BRD requirements they link
+   to. Links come from BRD IDs named in the story, or from `config/story_links.yaml` for stories
+   that don't name them (story 169 today);
+3. **Current test cases in this area**: under each acceptance criterion, the scenarios (`SC-###`)
+   already in this repo for the requirements it links to, with expected values, tier and latest
+   result (labelled with that run's bug preset). Then the **TestMu AI Test Manager** cases the story
+   cites (`TC-#####`), and the ones it doesn't cite whose title or tags share at least two of the
+   story title's words, labelled as a keyword match. Test Manager is read-only and never decides
+   the verdict (D22);
+4. **Open defects in this area**: the open Azure DevOps Bugs on the story's requirements, what each
+   blocks, and any that map to nothing (D24);
+5. **Suggested test changes**: new tests to add, existing tests to modify and tests the story makes
+   obsolete, each with the criteria and requirements it serves and a reason (D25). A model
+   proposes them; GATE's rules drop any that name a test or requirement not shown, or state an
+   expected value, and list what they dropped. Each suggestion waits for you to **Accept**,
+   **Reject** or **Defer** it (a reason is required to reject or defer). Decisions go in a
+   hash-chained log per story under `runs/_console/test_changes/`, and a banner at the top of the
+   card counts what is still undecided. Nothing is written to Azure DevOps, Test Manager or the
+   scenario catalog: accepted changes are listed on the story's runs for review at HITL-2a. The
+   proposal is stored and reused until the story's inputs change, or you click **Ask again**;
+6. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
 With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with **GATE**, the intake agent (Claude Opus 5.5).
 Ask it things like *"what does story 169 cover and did it pass last time?"* or *"what should I run
@@ -266,7 +277,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D24) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D25) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 
