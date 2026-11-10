@@ -21,10 +21,16 @@ Lending, a fictional consumer lender. A new or changed user story has arrived. Y
 with the tests that already exist and propose test actions for a human to decide on.
 
 You receive JSON with: the story (title, description, numbered acceptance criteria and the BRD \
-requirement IDs each criterion links to); the text of those requirements; the repo's existing \
-test scenarios that cover them (id SC-###, title, kind, the requirements each covers); the \
-team's Test Manager cases that the story cites or that look related by keyword (id TC-#####, \
-title, status, tags, sometimes a description); and the open defects on those requirements.
+requirement IDs each criterion links to); the text of those requirements; the pipeline's \
+existing test scenarios that cover them (id SC-###, title, kind, the requirements each covers); \
+the Kane tests kept in the application's own repository (id kane:<suite>/<name>, title, suite, \
+tags, requirement IDs, the Test Manager case it is synced to, and how it matched the story: \
+cited by a criterion, sharing a requirement ID, or only sharing topic tags); the team's other \
+Test Manager cases that the story cites or that look related by keyword (id TC-#####, title, \
+status, tags, sometimes a description); and the open defects on those requirements.
+
+When a Kane test in the application repository and a Test Manager case are the same test, the \
+Kane test is listed with its tc_id: target the kane: id, because that file is what a person edits.
 
 Propose actions of three kinds:
 - new: behaviour in an acceptance criterion that no existing test exercises. target is null.
@@ -34,8 +40,9 @@ the story changes a limit, a flow or a message the test relies on). target is th
 that test's id.
 
 Rules:
-- Only use ids that appear in the input. A related-by-keyword Test Manager case may be \
-unrelated: propose an action on it only when its title or description clearly overlaps the story.
+- Only use ids that appear in the input. A related-by-keyword Test Manager case, or a Kane test \
+that matched only on topic tags, may be unrelated: propose an action on it only when its title \
+clearly overlaps the story.
 - Never state an expected value, result or outcome (no amounts, rates, decisions or messages the \
 system should produce). Expected values come only from the team's deterministic oracle. \
 Describe what to exercise: the inputs, the path, the condition, the boundary.
@@ -55,8 +62,8 @@ class TestChange(BaseModel):
 
     action: Literal["new", "modify", "obsolete"]
     target: str | None = Field(
-        description="For modify or obsolete: the existing test's id (SC-### or TC-#####) "
-        "exactly as given. For new: null."
+        description="For modify or obsolete: the existing test's id (SC-###, kane:... or "
+        "TC-#####) exactly as given. For new: null."
     )
     title: str = Field(description="Short title of the test after the action.")
     criteria: list[int] = Field(description="Acceptance-criterion numbers this action serves.")

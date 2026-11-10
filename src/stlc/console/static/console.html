@@ -165,6 +165,15 @@ color:var(--yellow);background:var(--yellow-bg)}
 .change p{margin:6px 0}
 .decide{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .decide input{flex:1 1 220px;min-width:0}
+table.repo{table-layout:fixed;width:100%}
+table.repo td,table.tc.repo td:first-child{overflow-wrap:anywhere;white-space:normal}
+table.repo .chip{white-space:normal;margin:0 4px 4px 0}
+table.repo .path{word-break:break-all;font-size:11px}
+table.repo.kane th:nth-child(1){width:44%}table.repo.kane th:nth-child(2){width:22%}
+table.repo.kane th:nth-child(3){width:22%}table.repo.kane th:nth-child(4){width:12%}
+table.repo.node th:nth-child(1){width:40%}table.repo.node th:nth-child(2){width:15%}
+table.repo.node td:nth-child(2) .chip{overflow-wrap:normal}
+table.repo.node th:nth-child(3){width:20%}table.repo.node th:nth-child(4){width:25%}
 .focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
 .events tr.fail td{background:var(--red-bg)}
@@ -607,6 +616,44 @@ function defectSection(od) {
     defectRows(od.defects)];
 }
 
+// D26: the AUT repo's own tests for the story (Kane, unit, contract), read-only at one commit.
+const MATCH_WORD = {cited: "cited by", requirement: "names", area: "same area"};
+const GENERIC_TAGS = new Set(["regression", "api", "ui", "positive", "negative", "smoke", "boundary"]);
+function whyCell(t) {
+  return el("td", {}, chip(MATCH_WORD[t.match], t.match === "area" ? "soft" : "plain"), " ",
+    t.criteria.map(n => chip("AC" + n, "ref")), t.shared_requirements.map(r => chip(r, "ref")),
+    t.match === "area" ? t.shared_topics.map(w => chip(w, "ref")) : "");
+}
+function autRepoSection(ar) {
+  if (!ar) return "";
+  if (!ar.available) return [el("h4", {}, "In the application's repo"),
+    el("p", {class: "muted"}, `Not read: ${ar.error}.`)];
+  const kane = ar.tests.filter(t => t.kind === "kane");
+  const node = ar.tests.filter(t => t.kind !== "kane");
+  const out = [el("p", {class: "muted"}, `From the ${ar.repo} repo, read-only at commit ${ar.commit.slice(0, 7)} ` +
+    `(committed files only; ${ar.total} tests indexed). A test is listed when an acceptance criterion cites its suite, ` +
+    "it names one of the story's BRD IDs, or (weakest, marked 'same area') it shares the story's topic tags.")];
+  out.push(el("h4", {}, `In the ${ar.repo} repo: Kane tests (${kane.length})`));
+  out.push(kane.length ? el("div", {class: "scroll"}, el("table", {class: "tc repo kane"},
+    el("thead", {}, el("tr", {}, ["test", "why it's here", "tags", "Test Manager"].map(h => el("th", {}, h)))),
+    el("tbody", {}, kane.map(t => el("tr", {},
+      el("td", {}, el("b", {}, t.title), el("div", {class: "muted mono path"}, t.path)),
+      whyCell(t),
+      el("td", {}, t.tags.filter(x => !GENERIC_TAGS.has(x)).map(x => chip(x, "ref"))),
+      el("td", {}, t.tc_id ? chip(t.tc_id, "ref") : el("span", {class: "muted"}, "not synced")))))))
+    : el("p", {class: "muted"}, "None match this story."));
+  out.push(el("h4", {}, `In the ${ar.repo} repo: unit and contract tests (${node.length})`));
+  out.push(node.length ? el("div", {class: "scroll"}, el("table", {class: "tc repo node"},
+    el("thead", {}, el("tr", {}, ["test", "kind", "why it's here", "file"].map(h => el("th", {}, h)))),
+    el("tbody", {}, node.map(t => el("tr", {},
+      el("td", {}, t.title),
+      el("td", {}, chip(t.kind, "plain")),
+      whyCell(t),
+      el("td", {class: "mono path"}, `${t.path}:${t.line}`))))))
+    : el("p", {class: "muted"}, "None match this story."));
+  return out;
+}
+
 // Test Manager cases the story doesn't cite but that share words with its title (a keyword match).
 function tmRelatedSection(rel) {
   if (!rel) return "";
@@ -728,6 +775,7 @@ function storyCard(res, cfg, withStart = true) {
         : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
       s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : ""),
     storySec(2, "Current test cases in this area",
+      autRepoSection(res.aut_repo_tests),
       hasTests ? testCasesSection(res.test_cases, s) : el("p", {class: "muted"}, "No completed run yet, so there is no list of the repo's scenarios to show."),
       tmSection(res.test_manager),
       tmRelatedSection(res.test_manager_related)),

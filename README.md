@@ -177,7 +177,12 @@ user story 169"*, and the console:
 2. **User story**: title, description, tags, acceptance criteria and the BRD requirements they link
    to. Links come from BRD IDs named in the story, or from `config/story_links.yaml` for stories
    that don't name them (story 169 today);
-3. **Current test cases in this area**: under each acceptance criterion, the scenarios (`SC-###`)
+3. **Current test cases in this area**: first, the application's own tests, read-only from its
+   repo at one commit (set `AUT_REPO_PATH` to a local clone; D26). These are its Kane tests (each
+   with its Test Manager case) and its unit and contract tests (`node --test`, one row per test
+   case), each saying why it is listed: an acceptance criterion cites its suite, it names one of
+   the story's BRD IDs, or (weakest, marked) it shares the story's topic. GATE and the application
+   stay in separate repositories, and GATE never writes to the application's. Then, under each acceptance criterion, the scenarios (`SC-###`)
    already in this repo for the requirements it links to, with expected values, tier and latest
    result (labelled with that run's bug preset). Then the **TestMu AI Test Manager** cases the story
    cites (`TC-#####`), and the ones it doesn't cite whose title or tags share at least two of the
@@ -277,7 +282,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D25) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D26) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 

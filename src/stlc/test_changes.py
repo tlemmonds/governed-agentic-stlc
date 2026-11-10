@@ -28,7 +28,7 @@ from stlc.llm_gateway import LLMSettings, call_llm
 Decision = Literal["accept", "reject", "defer"]
 DECISIONS: tuple[str, ...] = ("accept", "reject", "defer")
 MAX_ACTIONS = 20
-_TEST_ID = re.compile(r"^(SC-\d{3,}|TC-\d+)$")
+_TEST_ID = re.compile(r"^(SC-\d{3,}|TC-\d+|kane:[\w./-]+)$")
 # an expected value stated as fact: "expect(ed)/should be|show|return ... <amount, rate, number>"
 _ASSERTS_VALUE = re.compile(
     r"\b(expect(?:ed|s)?|should\s+(?:be|equal|show|return|display|read)|must\s+(?:be|equal|show"

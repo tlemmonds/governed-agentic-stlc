@@ -122,6 +122,7 @@ class Console:
         test_manager: Any = None,  # a TestManager-like source; from .env on first use
         defects: Any = None,  # a DefectSource (D24); Azure DevOps Bugs from .env on first use
         impact_settings: Any = None,  # LLMSettings for test-change proposals (D25); from .env
+        aut_repo: Any = None,  # an AutRepo (D26): the AUT's own tests; AUT_REPO_PATH on first use
     ):
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
@@ -150,6 +151,7 @@ class Console:
         self.impact_settings = impact_settings
         self.test_changes_root = self.runs_root / "_console" / "test_changes"
         self._impact_locks: dict[int, threading.Lock] = {}
+        self._aut_repo = aut_repo
 
     # --- reading -------------------------------------------------------------------------
 
@@ -382,6 +384,7 @@ class Console:
             "test_cases": cases,
             "test_manager": self.test_manager_cases(tc),
             "test_manager_related": self.related_test_manager_cases(story, tc),
+            "aut_repo_tests": self.aut_repo_tests(story),
             "open_defects": defects,
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
@@ -533,6 +536,26 @@ class Console:
             "cases": [{**c.model_dump(), "matched": hits} for *_, c, hits in scored[:8]],
         }
 
+    def aut_repo_tests(self, story: Story) -> dict[str, Any]:
+        """The AUT repo's own Kane tests for this story (D26), read-only at one commit. Never
+        fatal: an unconfigured or unreadable repo is shown as such."""
+        from stlc.stories.aut_repo import AutRepo, AutRepoError, match
+
+        try:
+            if self._aut_repo is None:
+                self._aut_repo = AutRepo.from_env()
+            commit, tests = self._aut_repo.tests(self._brd_ids())
+        except AutRepoError as exc:
+            return {"available": False, "error": str(exc), "tests": []}
+        refs = [it.refs for it in story.layout.criteria]
+        return {
+            "available": True,
+            "repo": self._aut_repo.path.name,
+            "commit": commit,
+            "total": len(tests),
+            "tests": match(tests, story.requirements, story.tags, refs),
+        }
+
     # --- suggested test changes (D25) ----------------------------------------------------
 
     def _impact_settings(self) -> Any:
@@ -577,6 +600,18 @@ class Console:
             {k: c.get(k) for k in ("id", "title", "status", "tags")} | {"cited_by_story": False}
             for c in related.get("cases", [])
         ]
+        aut = self.aut_repo_tests(story)
+        in_repo = {t["tc_id"] for t in aut["tests"] if t["tc_id"]}
+        # a Test Manager case exported from an AUT-repo test is that test: list it once
+        tm_rows = [r for r in tm_rows if r["id"] not in in_repo]
+        aut_rows = [
+            {
+                k: t[k]
+                for k in ("id", "kind", "title", "suite", "tags", "requirements", "tc_id", "match")
+            }
+            | {"cited_by_criteria": t["criteria"]}
+            for t in aut["tests"]
+        ]
         od = self.open_defects(story.requirements) if story.requirements else None
         defects = [
             {k: d[k] for k in ("id", "title", "severity", "requirements")}
@@ -605,10 +640,12 @@ class Console:
                 if (req := brd.requirements.get(r))
             ],
             "repo_tests": sorted(repo.values(), key=lambda r: r["id"]),
+            "aut_repo": {"commit": aut.get("commit"), "tests": aut_rows},
             "test_manager_cases": tm_rows,
             "open_defects": defects,
         }
-        return inp, set(repo) | {r["id"] for r in tm_rows}, set(brd.requirements)
+        ids = set(repo) | {r["id"] for r in tm_rows} | {r["id"] for r in aut_rows}
+        return inp, ids, set(brd.requirements)
 
     def test_changes(self, story_id: int, refresh: bool = False) -> dict[str, Any]:
         """The suggested test changes for a story, each with its current decision. The model is
