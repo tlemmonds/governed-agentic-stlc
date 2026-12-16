@@ -87,7 +87,7 @@ _EVER_30_CALLOUT = ("The minimum ($10) is unchanged.", "EVER-30 proposes a $25 m
 _EVER_30_DERIVATION = (
     "make_ever_30(<derived_from>): PROPOSED rules of story EVER-30 (whole dollars, $25 minimum, "
     "one advance per day) in FR-S6, AC-03, NEG-26, NEG-27, NEG-28 and NEG-30; hand-authored, "
-    "owner approval pending"
+    "owner approved 2026-12-16"
 )
 
 

@@ -1,8 +1,8 @@
-# PROPOSED, owner approval pending (D32). Overlay for spec version "ever-30" only: story
+# Owner approved 2026-12-16 (D32). Overlay for spec version "ever-30" only: story
 # EVER-30, "Whole-dollar cash advances with a daily limit". rules.yaml, scenarios.yaml and
 # criteria.yaml stay the rules of every other version; nothing here applies to them.
 # Like them, this file is written by hand and holds INPUTS ONLY, never an expected value.
-label: "EVER-30 rules (proposed)"
+label: "EVER-30 rules"
 
 # Replace the same constants in rules.yaml.
 rules:

@@ -399,7 +399,7 @@ def test_the_console_names_the_version_and_keeps_it_off_the_story_cards(tmp_path
     from stlc.console.server import SPEC_LABELS, SPEC_VERSIONS, Console
 
     assert SPEC_VERSIONS[-1] == "ever-30"
-    assert SPEC_LABELS == {"ever-30": "EVER-30 rules (proposed)"}
+    assert SPEC_LABELS == {"ever-30": "EVER-30 rules"}
     runs = tmp_path / "runs"
     for run_id, spec in (("a", "v1.0.1"), ("b", "ever-30")):
         (runs / run_id).mkdir(parents=True)
