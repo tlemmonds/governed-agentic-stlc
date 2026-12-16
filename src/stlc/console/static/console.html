@@ -155,6 +155,28 @@ border-radius:5px;padding:1px 7px}
 .card.inset>h3:first-child{margin-top:0}
 table.counts td:first-child{width:1%;text-align:right;padding-right:14px}
 .count{font-size:22px;font-variant-numeric:tabular-nums}
+.story-sec{border-top:1px solid var(--line);margin-top:18px}
+.story .sec-head{display:flex;align-items:center;gap:10px;font-size:17px;margin:16px 0 8px}
+.sec-num{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;font-size:13px;
+font-weight:800;color:var(--panel);background:var(--ed-brand)}
+.story h4{font-size:14px;margin:16px 0 6px}
+.todo{display:inline-block;margin:2px 0 6px;padding:5px 12px;border-radius:999px;font-size:14px;font-weight:600;
+color:var(--yellow);background:var(--yellow-bg)}
+.todo.done{color:var(--green);background:var(--green-bg)}
+.test-change{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:10px 0}
+.test-change-head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
+.test-change p{margin:6px 0}
+.decide{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.decide input{flex:1 1 220px;min-width:0}
+table.repo{table-layout:fixed;width:100%}
+table.repo td,table.tc.repo td:first-child{overflow-wrap:anywhere;white-space:normal}
+table.repo .chip{white-space:normal;margin:0 4px 4px 0}
+table.repo .path{word-break:break-all;font-size:11px}
+table.repo.kane th:nth-child(1){width:44%}table.repo.kane th:nth-child(2){width:22%}
+table.repo.kane th:nth-child(3){width:22%}table.repo.kane th:nth-child(4){width:12%}
+table.repo.node th:nth-child(1){width:40%}table.repo.node th:nth-child(2){width:15%}
+table.repo.node td:nth-child(2) .chip{overflow-wrap:normal}
+table.repo.node th:nth-child(3){width:20%}table.repo.node th:nth-child(4){width:25%}
 .focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
 .events tr.fail td{background:var(--red-bg)}
@@ -485,7 +507,7 @@ function testCaseTable(cases) {
 
 function testCasesSection(tc, s) {
   if (!tc || !tc.available) return el("p", {class: "muted"}, "No completed run yet, so there is no test-case list to show.");
-  const out = [el("h3", {}, `Test cases in this repo (${tc.total})`)];
+  const out = [el("h4", {}, `In this repo: GATE's scenarios (${tc.total})`)];
   if (!tc.total) {
     out.push(el("p", {class: "err"}, "None found: this story is not linked to any BRD requirement yet. Name the BRD IDs in the story, or add it to config/story_links.yaml."));
     return out;
@@ -547,11 +569,11 @@ function storyBody(s) {
 
 function tmSection(tm) {
   if (!tm || (tm.available && !tm.cases.length && !(tm.missing || []).length)) return "";
-  if (!tm.available) return [el("h3", {}, "In TestMu Test Manager"),
+  if (!tm.available) return [el("h4", {}, "In TestMu Test Manager, cited by the story"),
     el("p", {class: "err"}, `Couldn't read Test Manager for ${tm.ids.join(", ")}: ${tm.error}`)];
   const live = tm.cases.filter(c => c.status === "Live").length;
   return [
-    el("h3", {}, `In TestMu Test Manager (${tm.cases.length})`),
+    el("h4", {}, `In TestMu Test Manager, cited by the story (${tm.cases.length})`),
     el("p", {class: "muted"}, `The cases this story cites, read from the '${tm.project}' project: the team's manual and Kane-authored tests. ` +
       `${live} of ${tm.cases.length} are Live. They sit alongside the pipeline's own scenarios and never decide the verdict.`),
     el("div", {class: "scroll"}, el("table", {class: "tc"},
@@ -586,13 +608,13 @@ function defectRows(list) {
         !d.blocks.length && !d.known_on.length && !d.unmapped ? el("span", {class: "muted"}, "nothing in scope") : ""))))));
 }
 function defectSection(od, tracker) {
-  if (!od) return "";
-  if (od.status === "not_checked") return [el("h3", {}, "Open defects"),
-    el("p", {class: "err"}, `Not checked (${od.reason}). A defect that blocks testing can't be ruled out.`)];
-  if (!od.defects.length) return [el("h3", {}, "Open defects"),
-    el("p", {class: "muted"}, `No open bug in ${tracker} names these requirements (checked ${od.taken_at}).`)];
+  if (!od) return el("p", {class: "muted"}, "The story links no BRD requirement, so no defect can be mapped to it.");
+  if (od.status === "not_checked") return el("p", {class: "err"},
+    `Not checked (${od.reason}). A defect that blocks testing can't be ruled out.`);
+  if (!od.defects.length) return el("p", {class: "muted"},
+    `No open bug in ${tracker} names these requirements (checked ${od.taken_at}).`);
   const blockers = od.defects.filter(d => d.blocks.length).length;
-  return [el("h3", {}, `Open defects (${od.defects.length})`),
+  return [el("p", {}, el("b", {}, `${od.defects.length} open`), blockers ? [" · ", chip(`${blockers} blocking`, "hard")] : ""),
     el("p", {class: "muted"}, `Open ${tracker} bugs on this story's requirements, plus any that map to nothing. ` +
       `${blockers ? blockers + " block a test route. " : ""}Severity ${od.blocker_max_severity} or worse counts as a blocker; GATE's readiness gate weighs these before anything runs.`),
     defectRows(od.defects)];
@@ -658,27 +680,173 @@ function inventorySection(inv, story) {
 
 // cards saved before D25 have no tracker: they came from Azure DevOps
 const trackerName = res => (res.tracker || {}).label || "Azure DevOps";
+
+// D30: the AUT repo's own tests for the story (Kane, unit, contract), read-only at one commit.
+const MATCH_WORD = {cited: "cited by", requirement: "names", area: "same area"};
+const GENERIC_TAGS = new Set(["regression", "api", "ui", "positive", "negative", "smoke", "boundary"]);
+function whyCell(t) {
+  return el("td", {}, chip(MATCH_WORD[t.match], t.match === "area" ? "soft" : "plain"), " ",
+    t.criteria.map(n => chip("AC" + n, "ref")), t.shared_requirements.map(r => chip(r, "ref")),
+    t.match === "area" ? t.shared_topics.map(w => chip(w, "ref")) : "");
+}
+function autRepoSection(ar) {
+  if (!ar) return "";
+  if (!ar.available) return [el("h4", {}, "In the application's repo"),
+    el("p", {class: "muted"}, `Not read: ${ar.error}.`)];
+  const kane = ar.tests.filter(t => t.kind === "kane");
+  const node = ar.tests.filter(t => t.kind !== "kane");
+  const out = [el("p", {class: "muted"}, `From the ${ar.repo} repo, read-only at commit ${ar.commit.slice(0, 7)} ` +
+    `(committed files only; ${ar.total} tests indexed). A test is listed when an acceptance criterion cites its suite, ` +
+    "it names one of the story's BRD IDs, or (weakest, marked 'same area') it shares the story's topic tags.")];
+  out.push(el("h4", {}, `In the ${ar.repo} repo: Kane tests (${kane.length})`));
+  out.push(kane.length ? el("div", {class: "scroll"}, el("table", {class: "tc repo kane"},
+    el("thead", {}, el("tr", {}, ["test", "why it's here", "tags", "Test Manager"].map(h => el("th", {}, h)))),
+    el("tbody", {}, kane.map(t => el("tr", {},
+      el("td", {}, el("b", {}, t.title), el("div", {class: "muted mono path"}, t.path)),
+      whyCell(t),
+      el("td", {}, t.tags.filter(x => !GENERIC_TAGS.has(x)).map(x => chip(x, "ref"))),
+      el("td", {}, t.tc_id ? chip(t.tc_id, "ref") : el("span", {class: "muted"}, "not synced")))))))
+    : el("p", {class: "muted"}, "None match this story."));
+  out.push(el("h4", {}, `In the ${ar.repo} repo: unit and contract tests (${node.length})`));
+  out.push(node.length ? el("div", {class: "scroll"}, el("table", {class: "tc repo node"},
+    el("thead", {}, el("tr", {}, ["test", "kind", "why it's here", "file"].map(h => el("th", {}, h)))),
+    el("tbody", {}, node.map(t => el("tr", {},
+      el("td", {}, t.title),
+      el("td", {}, chip(t.kind, "plain")),
+      whyCell(t),
+      el("td", {class: "mono path"}, `${t.path}:${t.line}`))))))
+    : el("p", {class: "muted"}, "None match this story."));
+  return out;
+}
+
+// Test Manager cases the story doesn't cite but that share words with its title (a keyword match).
+function tmRelatedSection(rel) {
+  if (!rel) return "";
+  if (!rel.available) return [el("h4", {}, "In TestMu Test Manager, possibly related"),
+    el("p", {class: "err"}, `Couldn't search Test Manager: ${rel.error}`)];
+  if (!rel.cases.length) return "";
+  return [el("h4", {}, `In TestMu Test Manager, possibly related (${rel.cases.length})`),
+    el("p", {class: "muted"}, `Not cited by the story: their title or tags share words with it (${rel.words.join(", ")}). A keyword match, so check that each one is really in this area.`),
+    el("div", {class: "scroll"}, el("table", {class: "tc"},
+      el("thead", {}, el("tr", {}, ["test case", "title", "status", "matched"].map(h => el("th", {}, h)))),
+      el("tbody", {}, rel.cases.map(c => el("tr", {},
+        el("td", {}, c.url ? el("a", {href: c.url, target: "_blank", rel: "noopener noreferrer"}, el("b", {}, c.id)) : el("b", {}, c.id)),
+        el("td", {}, c.title, c.folder ? el("div", {class: "muted"}, c.folder) : ""),
+        el("td", {}, chip(c.status, c.status === "Live" ? "PASS" : "plain")),
+        el("td", {}, c.matched.map(w => chip(w, "ref"))))))))];
+}
+
+// D29: the test-impact proposal. A model proposes; GATE's rules check it; a named human decides each one.
+const ACTION_HEAD = {new: "New tests to add", modify: "Existing tests to modify", obsolete: "Tests to retire as obsolete"};
+const DECISION_CLS = {accept: "PASS", reject: "hard", defer: "soft"};
+const DECISION_WORD = {accept: "Accepted", reject: "Rejected", defer: "Deferred"};
+function impactSection(storyId, setTodo) {
+  const box = el("div");
+  async function load(refresh) {
+    box.replaceChildren(working(refresh ? "Asking again" : "Comparing the story with the existing tests"));
+    try { render(await postJSON(`/api/stories/${storyId}/test-changes`, {refresh})); }
+    catch (e) { box.replaceChildren(el("p", {class: "err"}, "Couldn't suggest test changes: " + e.message)); }
+  }
+  function render(r) {
+    const again = el("button", {class: "ghost", onclick: () => load(true)}, "Ask again");
+    if (r.status !== "ok") {
+      if (r.previous) setTodo(r.previous.open, r.previous.actions.length);
+      box.replaceChildren(el("div", {}, el("p", {class: "err"}, "Couldn't suggest test changes: " + r.reason),
+        r.previous ? [el("p", {class: "muted"}, "Showing the last proposal, made before this story's inputs changed."), body(r.previous, false)] : "",
+        again));
+      return;
+    }
+    setTodo(r.open, r.actions.length);
+    box.replaceChildren(el("div", {}, body(r, true), again));
+  }
+  function body(r, live) {
+    return [
+      el("p", {class: "muted"}, `Proposed by ${r.model} from the story, its requirements, ` +
+        `${r.tests_considered === undefined ? "the" : r.tests_considered} existing test(s) and the open defects, then checked by GATE's rules ` +
+        "(every id must exist; no expected values). Nothing changes until you decide, and each decision is recorded under your name in GATE's audit log."),
+      r.summary ? el("p", {}, r.summary) : "",
+      r.actions.length ? "" : el("p", {class: "muted"}, "No test changes suggested."),
+      ["new", "modify", "obsolete"].map(kind => {
+        const list = r.actions.filter(a => a.action === kind);
+        return list.length ? [el("h4", {}, `${ACTION_HEAD[kind]} (${list.length})`), list.map(a => changeRow(a, live))] : "";
+      }),
+      (r.dropped || []).length ? el("details", {}, el("summary", {class: "muted"}, `${r.dropped.length} suggestion(s) removed by GATE's checks`),
+        el("ul", {}, r.dropped.map(d => el("li", {}, el("b", {}, d.title), " ", el("span", {class: "muted"}, d.problems.join("; ")))))) : ""];
+  }
+  function changeRow(a, live) {
+    const d = a.decision;
+    const controls = el("div", {class: "decide"});
+    function ask() {
+      const reason = el("input", {type: "text", maxlength: 1000, placeholder: "Reason (required to reject or defer)", "aria-label": `Reason for ${a.title}`});
+      const m = el("span", {class: "err"});
+      const go = decision => async () => {
+        m.textContent = "";
+        try {
+          await postJSON(`/api/stories/${storyId}/test-changes/${a.id}/decide`, {decision, reason: reason.value});
+          load(false);
+        } catch (e) { m.textContent = e.message; }
+      };
+      controls.replaceChildren(reason, el("button", {onclick: go("accept")}, "Accept"),
+        el("button", {class: "ghost", onclick: go("reject")}, "Reject"),
+        el("button", {class: "ghost", onclick: go("defer")}, "Defer"), m);
+    }
+    if (d) controls.replaceChildren(chip(DECISION_WORD[d.decision], DECISION_CLS[d.decision]),
+      el("span", {class: "muted"}, `by ${d.actor.replace(/^human:/, "")}` + (d.reason ? ` · ${d.reason}` : "") +
+        (d.decision === "accept" ? " · listed on this story's runs for review at HITL-2a" : "")),
+      live ? el("button", {class: "ghost", onclick: ask}, "Change") : "");
+    else if (live) ask();
+    return el("div", {class: "test-change"},
+      el("div", {class: "test-change-head"}, chip(a.action, "plain"), a.target ? el("b", {}, a.target) : "", el("span", {}, a.title)),
+      el("div", {class: "links"}, a.criteria.map(n => chip("AC" + n, "ref")), a.requirements.map(x => chip(x, "ref"))),
+      el("p", {}, a.change),
+      el("p", {class: "muted"}, "Why: " + a.reason),
+      controls);
+  }
+  load(false);
+  return box;
+}
+
+function storySec(n, title, ...kids) {
+  return el("section", {class: "story-sec"},
+    el("h3", {class: "sec-head"}, el("span", {class: "sec-num"}, String(n)), title), kids);
+}
+
 function storyCard(res, cfg, withStart = true) {
   const s = res.story;
   const opts = runOptions(cfg);
   const [btn, msg] = startButton(`Test story ${s.id}`, opts, {story_id: s.id});
   const reqs = res.requirements || [];
+  const todo = el("p", {class: "todo", hidden: true, role: "status"});
+  const setTodo = (open, total) => {
+    todo.hidden = !total;
+    todo.className = "todo" + (open ? "" : " done");
+    todo.textContent = open
+      ? `To do: ${open} of ${total} suggested test change${total === 1 ? "" : "s"} ${open === 1 ? "needs" : "need"} your decision (section 4)`
+      : `All ${total} suggested test change${total === 1 ? "" : "s"} decided`;
+  };
+  const hasTests = res.test_cases && res.test_cases.available;
   return el("div", {class: "story"},
     storyMeta(s, trackerName(res)),
     el("h2", {class: "story-title"}, s.title || "(untitled)"),
-    storyBody(s),
-    changeSection(res.change),
-    tmSection(res.test_manager),
-    defectSection(res.open_defects, trackerName(res)),
-    res.test_cases && res.test_cases.available ? testCasesSection(res.test_cases, s)
-      : (s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
+    todo,
+    storySec(1, "User story",
+      storyBody(s),
+      !hasTests && s.acceptance_criteria.length ? [el("h4", {}, "Acceptance criteria"),
         s.acceptance_criteria.map((a, i) => el("div", {class: "crit"},
-          criterionHead(i + 1, ((s.layout || {}).criteria || [])[i], a)))] : ""),
-    el("h3", {}, "Linked BRD requirements"),
-    reqs.length ? [el("details", {}, el("summary", {}, `${reqs.length} requirement(s) and their status`), requirementTable(reqs)),
-      el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]
-      : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
-    s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : "",
+          criterionHead(i + 1, ((s.layout || {}).criteria || [])[i], a)))] : "",
+      el("h4", {}, "Linked BRD requirements"),
+      reqs.length ? [el("details", {}, el("summary", {}, `${reqs.length} requirement(s) and their status`), requirementTable(reqs)),
+        el("p", {class: "muted"}, res.latest_run ? `Status from the latest completed run, ${res.latest_run}.` : "No completed run yet: run it to get a status.")]
+        : el("p", {class: "err"}, "This story names no BRD requirement, so the pipeline cannot trace it. Add the requirement IDs (for example AC-02) to its acceptance criteria or tags, then ask again."),
+      s.unknown_ids.length ? el("p", {class: "err"}, "Not in the BRD: " + s.unknown_ids.join(", ")) : ""),
+    changeSection(res.change),
+    storySec(2, "Current test cases in this area",
+      autRepoSection(res.aut_repo_tests),
+      hasTests ? testCasesSection(res.test_cases, s) : el("p", {class: "muted"}, "No completed run yet, so there is no list of the repo's scenarios to show."),
+      tmSection(res.test_manager),
+      tmRelatedSection(res.test_manager_related)),
+    storySec(3, "Open defects in this area", defectSection(res.open_defects, trackerName(res))),
+    storySec(4, "Suggested test changes", impactSection(s.id, setTodo)),
     !withStart ? "" : el("div", {class: "card inset"}, el("h3", {}, "Test this story"),
       el("p", {class: "muted"}, "Starts a governed run (the full approved test set, with both human checkpoints) and puts this story's requirements and findings first."),
       opts.node, btn, msg));
@@ -1133,7 +1301,12 @@ async function runView(runId) {
         f.requirements.length ? requirementTable(f.requirements) : el("p", {class: "err"}, "The story names no BRD requirement."),
         f.findings.length ? [el("h3", {}, `Findings on this story's requirements (${f.findings.length})`),
           el("ul", {}, f.findings.slice(0, 20).map(x => el("li", {}, chip(x.classification), " ", x.scenario_id, " ", x.reason)))]
-          : (TERMINAL.has(s.status) ? el("p", {class: "muted"}, "No findings on this story's requirements.") : "")));
+          : (TERMINAL.has(s.status) ? el("p", {class: "muted"}, "No findings on this story's requirements.") : ""),
+        (f.test_changes || []).length ? [el("h3", {}, `Accepted test changes for this story (${f.test_changes.length})`),
+          el("p", {class: "muted"}, "Accepted in the console and recorded in GATE's audit log. Check the test set against them at HITL-2a."),
+          el("ul", {}, f.test_changes.map(t => el("li", {}, chip(t.action.action, "plain"), " ",
+            t.action.target ? el("b", {}, t.action.target + " ") : "", t.action.title,
+            el("span", {class: "muted"}, ` · accepted by ${t.actor.replace(/^human:/, "")}` + (t.reason ? `: ${t.reason}` : "")))))] : ""));
     }
     const cp = s.checkpoint;
     if (!cp) { cpSlot.replaceChildren(); cpHash = null; }

@@ -44,6 +44,7 @@ from stlc.stories import tracker
 from stlc.stories.ado import Story, StoryError, StoryNotConfigured, StoryNotFound
 from stlc.stories.links import apply_links, load_links
 from stlc.stories.testmanager import TestManager, TestManagerError, tc_ids
+from stlc.test_changes import TestChangeLog, Unavailable, accepted, safe_story_id, view
 
 STATIC = Path(__file__).parent / "static"
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
@@ -114,6 +115,8 @@ class Console:
         identity: IdentityProvider | None = None,  # default: demo SSO from .env
         test_manager: Any = None,  # a TestManager-like source; from .env on first use
         defects: Any = None,  # a DefectSource (D24); the tracker's bugs, from .env on first use
+        impact_settings: Any = None,  # LLMSettings for test-change proposals (D29); from .env
+        aut_repo: Any = None,  # an AutRepo (D30): the AUT's own tests; AUT_REPO_PATH on first use
     ):
         tracker.kind()  # a misspelt TRACKER stops the console here, not mid-demo
         self.runs_root = Path(runs_root)
@@ -140,6 +143,10 @@ class Console:
         self._defects = defects
         self._defect_cache: tuple[float, Any] | None = None
         self.conv_store = ConversationStore(self.runs_root / "_console" / "conversations")
+        self.impact_settings = impact_settings
+        self.test_changes_root = self.runs_root / "_console" / "test_changes"
+        self._impact_locks: dict[int | str, threading.Lock] = {}
+        self._aut_repo = aut_repo
 
     # --- reading -------------------------------------------------------------------------
 
@@ -336,18 +343,24 @@ class Console:
         latest = self._latest_bundle()
         return latest[1] if latest else None
 
-    def ask_story(self, work_item_id: int | str, progress: Any = None) -> dict[str, Any]:
-        """Story + linked requirement rows (raises ConsoleError for the HTTP layer)."""
-        say = progress or _quiet
-        say(f"Searching {tracker.label()} for {work_item_id}")
+    def _story_or_error(self, work_item_id: int | str) -> Story:
         try:
-            story = self.story(work_item_id)
+            return self.story(work_item_id)
         except StoryNotConfigured as exc:
             raise ConsoleError(HTTPStatus.SERVICE_UNAVAILABLE, str(exc)) from exc
         except StoryNotFound as exc:
             raise ConsoleError(HTTPStatus.NOT_FOUND, str(exc)) from exc
         except StoryError as exc:
             raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+
+    def ask_story(self, work_item_id: int | str, progress: Any = None) -> dict[str, Any]:
+        """The story card: (1) the story, (2) the tests that touch its requirements (repo
+        scenarios, Test Manager cases it cites or that match it by keyword), (3) the open
+        defects on them. The suggested test changes (4) load separately because they need a
+        model call. Raises ConsoleError for the HTTP layer."""
+        say = progress or _quiet
+        say(f"Searching {tracker.label()} for {work_item_id}")
+        story = self._story_or_error(work_item_id)
         say("Matching the acceptance criteria to BRD requirements")
         latest = self._latest_bundle()
         say("Finding this repo's test cases for each criterion")
@@ -368,6 +381,8 @@ class Console:
             "test_cases": cases,
             "change": self.change(story, latest),
             "test_manager": self.test_manager_cases(tc),
+            "test_manager_related": self.related_test_manager_cases(story, tc),
+            "aut_repo_tests": self.aut_repo_tests(story),
             "open_defects": defects,
             "latest_run": latest[0] if latest else None,
             # demo runs inject AUT defects on purpose: statuses from such a run say so
@@ -494,6 +509,221 @@ class Console:
                 for c in hits
             ],
         }
+
+    _STOP = frozenset(
+        {"the", "and", "for", "with", "that", "this", "from", "into", "when", "then", "than"}
+        | {"they", "their", "have", "will", "user", "users", "story", "able", "want", "should"}
+        | {"must", "page", "shows", "show"}
+    )
+
+    def related_test_manager_cases(self, story: Story, cited: list[str]) -> dict[str, Any]:
+        """Test Manager cases the story does not cite but whose title or tags share at least
+        two of the story title's words (or its one word). A keyword match, labelled as such:
+        a human (or the proposal's checks) decides whether it is really related."""
+        words = sorted(
+            {
+                w
+                for w in re.findall(r"[a-z0-9]+", f"{story.title} {' '.join(story.tags)}".lower())
+                if len(w) > 3 and w not in self._STOP
+            }
+        )
+        if not words:
+            return {"available": True, "cases": [], "words": []}
+        need = min(2, len(words))
+        try:
+            all_cases = self._test_manager().cases()
+        except Exception as exc:  # noqa: BLE001 - a keyword search never blocks the card
+            msg = str(exc) if isinstance(exc, TestManagerError) else type(exc).__name__
+            return {"available": False, "error": msg, "cases": [], "words": words}
+        cited_up = {c.upper() for c in cited}
+        scored = []
+        for c in all_cases:
+            if c.id.upper() in cited_up:
+                continue
+            hay = " ".join([c.title, *c.tags]).lower()
+            hits = [w for w in words if w in hay]
+            if len(hits) >= need:
+                scored.append((-len(hits), c.id, c, hits))
+        scored.sort(key=lambda t: (t[0], t[1]))
+        return {
+            "available": True,
+            "words": words,
+            "cases": [{**c.model_dump(), "matched": hits} for *_, c, hits in scored[:8]],
+        }
+
+    def aut_repo_tests(self, story: Story) -> dict[str, Any]:
+        """The AUT repo's own tests for this story (D30), read-only at one commit. Never
+        fatal: an unconfigured or unreadable repo is shown as such."""
+        from stlc.stories.aut_repo import AutRepo, AutRepoError, match
+
+        try:
+            if self._aut_repo is None:
+                self._aut_repo = AutRepo.from_env()
+            commit, tests = self._aut_repo.tests(self._brd_ids())
+        except AutRepoError as exc:
+            return {"available": False, "error": str(exc), "tests": []}
+        refs = [it.refs for it in story.layout.criteria]
+        return {
+            "available": True,
+            "repo": self._aut_repo.path.name,
+            "commit": commit,
+            "total": len(tests),
+            "tests": match(tests, story.requirements, story.tags, refs),
+        }
+
+    # --- suggested test changes (D29) ----------------------------------------------------
+
+    def _change_ref(self, story_id: int | str) -> int | str:
+        """The story's ID as its change log is named. A bare number is an Azure DevOps story; with
+        Jira it is refused, so a card saved before the move never opens the Jira issue that
+        happens to have the same number."""
+        text = str(story_id)
+        if tracker.kind() == "jira" and text.isdigit():
+            raise ConsoleError(
+                HTTPStatus.CONFLICT,
+                f"story {text} came from Azure DevOps, and GATE now reads {tracker.label()}",
+            )
+        try:
+            return safe_story_id(tracker.story_ref(text))
+        except (StoryError, ValueError) as exc:
+            raise ConsoleError(HTTPStatus.NOT_FOUND, "no such story") from exc
+
+    def _impact_settings(self) -> Any:
+        if self.impact_settings is None:
+            from stlc.llm_gateway import LLMSettings
+
+            return LLMSettings.from_env(effort=os.environ.get("CONSOLE_IMPACT_EFFORT") or "medium")
+        return self.impact_settings
+
+    def _impact_input(self, story_id: int | str) -> tuple[dict[str, Any], set[str], set[str]]:
+        """What the test-impact specialist sees (no expected values in it) and the ids its
+        answer may use. Built only from stable fields, so an unchanged story reuses its stored
+        proposal instead of calling the model again."""
+        from stlc.brd import ingest
+
+        story = self._story_or_error(story_id)
+        brd = ingest("current")
+        repo: dict[str, dict[str, Any]] = {}
+        cases = self.test_cases(story, self._latest_bundle())
+        groups = [*cases.get("criteria", []), *([cases["other"]] if cases.get("other") else [])]
+        for g in groups:
+            for t in g["test_cases"]:
+                row = repo.setdefault(
+                    t["id"],
+                    {
+                        "id": t["id"],
+                        "title": t["title"],
+                        "kind": t["kind"],
+                        "tiers": t["tiers"],
+                        "covers": [],
+                    },
+                )
+                row["covers"] = sorted(set(row["covers"]) | set(t["covers"]))
+        cited = tc_ids(" ".join([story.description, *story.acceptance_criteria]))
+        tm = self.test_manager_cases(cited)
+        related = self.related_test_manager_cases(story, cited)
+        tm_rows = [
+            {k: c.get(k) for k in ("id", "title", "status", "tags", "description")}
+            | {"cited_by_story": True}
+            for c in tm.get("cases", [])
+        ] + [
+            {k: c.get(k) for k in ("id", "title", "status", "tags")} | {"cited_by_story": False}
+            for c in related.get("cases", [])
+        ]
+        aut = self.aut_repo_tests(story)
+        in_repo = {t["tc_id"] for t in aut["tests"] if t["tc_id"]}
+        # a Test Manager case exported from an AUT-repo test is that test: list it once
+        tm_rows = [r for r in tm_rows if r["id"] not in in_repo]
+        aut_rows = [
+            {
+                k: t[k]
+                for k in ("id", "kind", "title", "suite", "tags", "requirements", "tc_id", "match")
+            }
+            | {"cited_by_criteria": t["criteria"]}
+            for t in aut["tests"]
+        ]
+        od = self.open_defects(story.requirements) if story.requirements else None
+        defects = [
+            {k: d[k] for k in ("id", "title", "severity", "requirements")}
+            for d in (od or {}).get("defects", [])
+            if not d["unmapped"]
+        ]
+        criteria = [
+            {
+                "number": i + 1,
+                "text": text,
+                "requirements": story.criteria_links[i] if i < len(story.criteria_links) else [],
+            }
+            for i, text in enumerate(story.acceptance_criteria)
+        ]
+        inp = {
+            "story": {
+                "id": story.id,
+                "title": story.title,
+                "description": story.description,
+                "criteria": criteria,
+                "requirements": story.requirements,
+            },
+            "requirements": [
+                {"id": r, "text": req.text, "in_scope": req.in_scope}
+                for r in story.requirements
+                if (req := brd.requirements.get(r))
+            ],
+            "repo_tests": sorted(repo.values(), key=lambda r: r["id"]),
+            "aut_repo": {"commit": aut.get("commit"), "tests": aut_rows},
+            "test_manager_cases": tm_rows,
+            "open_defects": defects,
+        }
+        ids = set(repo) | {r["id"] for r in tm_rows} | {r["id"] for r in aut_rows}
+        return inp, ids, set(brd.requirements)
+
+    def test_changes(self, story_id: int | str, refresh: bool = False) -> dict[str, Any]:
+        """The suggested test changes for a story, each with its current decision. The model is
+        asked only when the story's inputs changed (or on ``refresh``); otherwise the stored
+        proposal is reused. Never fatal: without a model the card says why."""
+        from stlc.audit import sha256_json
+
+        story_id = self._change_ref(story_id)
+        lock = self._impact_locks.setdefault(story_id, threading.Lock())
+        with lock:
+            inp, test_ids, brd_ids = self._impact_input(story_id)
+            log = TestChangeLog(self.test_changes_root, story_id)
+            latest = log.latest()
+            current = bool(latest and latest["input_hash"] == sha256_json(inp))
+            if current and not refresh:
+                proposal = latest
+            else:
+                try:
+                    proposal = log.propose(inp, self._impact_settings(), test_ids, brd_ids)
+                except Unavailable as exc:
+                    return {
+                        "status": "unavailable",
+                        "reason": redact_text(str(exc))[:400],
+                        "previous": view(latest, log.decisions()) if latest else None,
+                    }
+            return {
+                "status": "ok",
+                "story_id": story_id,
+                "tests_considered": len(test_ids),
+                **view(proposal, log.decisions()),
+            }
+
+    def decide_test_change(
+        self, story_id: int | str, action_id: str, decision: str, reason: str
+    ) -> dict[str, Any]:
+        """A named human accepts, rejects or defers one proposed action. Logged, never applied
+        anywhere else."""
+        who = self.signed_in()
+        story_id = self._change_ref(story_id)
+        log = TestChangeLog(self.test_changes_root, story_id)
+        latest = log.latest()
+        action = next((a for a in (latest or {}).get("actions", []) if a["id"] == action_id), None)
+        if action is None:
+            raise ConsoleError(HTTPStatus.NOT_FOUND, "no such suggested test change; reload")
+        try:
+            return log.decide(action, decision, reason, who.actor)
+        except ValueError as exc:
+            raise ConsoleError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
 
     def test_cases(self, story: Story, latest: tuple[str, dict] | None) -> dict[str, Any]:
         """The repo's existing scenarios for each acceptance criterion, via the BRD IDs the
@@ -744,6 +974,8 @@ class Console:
             "story": story,
             "requirements": self.requirement_rows(story.get("requirements", []), bundle),
             "findings": findings,
+            # D29: the test changes a human accepted for this story, shown while it is tested
+            "test_changes": accepted(self.test_changes_root, story["id"]),
         }
 
     # --- acting --------------------------------------------------------------------------
@@ -974,6 +1206,19 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     console.delete_conversation(parts[2])
                     self._json({"deleted": parts[2]})
                     return
+                if parts[:2] == ["api", "stories"] and len(parts) in (4, 6):
+                    if len(parts) == 4 and parts[3] == "test-changes":
+                        self._json(console.test_changes(parts[2], bool(body.get("refresh"))))
+                        return
+                    if len(parts) == 6 and parts[3] == "test-changes" and parts[5] == "decide":
+                        decided = console.decide_test_change(
+                            parts[2],
+                            parts[4][:40],
+                            str(body.get("decision", "")),
+                            str(body.get("reason", "")),
+                        )
+                        self._json(decided)
+                        return
                 if parts == ["api", "ask"]:
                     self._json(console.ask(str(body.get("text", ""))[:500]))
                     return
