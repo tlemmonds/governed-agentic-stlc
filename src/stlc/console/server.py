@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from stlc import test_pr
 from stlc.audit import AuditLog
 from stlc.config import REPO_ROOT
 from stlc.console.conversations import ConversationStore, NotYours, new_id
@@ -706,7 +707,95 @@ class Console:
                 "story_id": story_id,
                 "tests_considered": len(test_ids),
                 **view(proposal, log.decisions()),
+                "pull_request": self._pull_request_state(log),
             }
+
+    # --- accepted changes as a draft pull request (D31) ----------------------------------
+
+    def _pull_request_state(self, log: TestChangeLog) -> dict[str, Any] | None:
+        """What the card shows under the suggestions; None when the feature is off."""
+        if not test_pr.enabled():
+            return None
+        yes = log.accepted_actions()
+        made = log.newest("test_changes:draft_files")
+        fresh = made if made and made["accepted_hash"] == test_pr.accepted_hash(yes) else None
+        return {
+            "accepted": len(yes),
+            "draft": fresh,
+            "opened": log.newest("test_changes:pull_request"),
+        }
+
+    def _pull_request_input(self, story_id: int | str) -> tuple[Any, ...]:
+        if not test_pr.enabled():
+            raise ConsoleError(
+                HTTPStatus.FORBIDDEN, "pull requests are off: set AUT_REPO_PULL_REQUESTS=1 in .env"
+            )
+        who = self.signed_in()
+        story_id = self._change_ref(story_id)
+        story = self._story_or_error(story_id)
+        aut = self.aut_repo_tests(story)
+        if not aut["available"]:
+            raise ConsoleError(HTTPStatus.SERVICE_UNAVAILABLE, aut["error"])
+        return who, story, aut, TestChangeLog(self.test_changes_root, story_id)
+
+    def draft_test_files(self, story_id: int | str) -> dict[str, Any]:
+        """Draft the application's Kane files for the accepted changes. Writes only GATE's log."""
+        _, story, aut, log = self._pull_request_input(story_id)
+        with self._impact_locks.setdefault(story.id, threading.Lock()):
+            yes = log.accepted_actions()
+            if not yes:
+                raise ConsoleError(HTTPStatus.BAD_REQUEST, "accept at least one change first")
+            info = {
+                "id": story.id,
+                "title": story.title,
+                "description": story.description,
+                "criteria": story.acceptance_criteria,
+                "requirements": story.requirements,
+                "tags": story.tags,
+            }
+            try:
+                test_pr.draft(
+                    info,
+                    yes,
+                    self._aut_repo,
+                    self._brd_ids(),
+                    [t["id"] for t in aut["tests"]],
+                    self._impact_settings(),
+                    log.writer(),
+                )
+            except test_pr.PullRequestError as exc:
+                raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+            return self._pull_request_state(log) or {}
+
+    def open_pull_request(
+        self, story_id: int | str, draft_id: str, values_checked: bool
+    ) -> dict[str, Any]:
+        """A named human turns the draft they reviewed into a draft pull request, once."""
+        who, story, _, log = self._pull_request_input(story_id)
+        with self._impact_locks.setdefault(story.id, threading.Lock()):
+            state = self._pull_request_state(log) or {}
+            made, opened = state.get("draft"), state.get("opened")
+            if not made or made["draft_id"] != draft_id:
+                raise ConsoleError(
+                    HTTPStatus.CONFLICT, "the accepted changes or the draft changed; draft again"
+                )
+            if opened and opened["draft_id"] == draft_id:
+                raise ConsoleError(HTTPStatus.CONFLICT, f"already opened: {opened['url']}")
+            if any(f["check_values"] for f in made["files"]) and not values_checked:
+                raise ConsoleError(HTTPStatus.BAD_REQUEST, "confirm the marked values first")
+            info = {"id": story.id, "title": story.title, "url": story.url}
+            try:
+                pr = test_pr.open_pull_request(
+                    info, made, self._aut_repo, who.actor.removeprefix("human:")
+                )
+            except (test_pr.PullRequestError, test_pr.AutRepoError) as exc:
+                raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+            log.writer().append(
+                "test_changes:pull_request",
+                who.actor,
+                detail={**pr, "draft_id": draft_id, "values_checked": bool(values_checked)},
+            )
+            return self._pull_request_state(log) or {}
 
     def decide_test_change(
         self, story_id: int | str, action_id: str, decision: str, reason: str
@@ -1207,6 +1296,18 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                     self._json({"deleted": parts[2]})
                     return
                 if parts[:2] == ["api", "stories"] and len(parts) in (4, 6):
+                    if len(parts) == 4 and parts[3] == "test-files":
+                        self._json(console.draft_test_files(parts[2]))
+                        return
+                    if len(parts) == 4 and parts[3] == "pull-request":
+                        self._json(
+                            console.open_pull_request(
+                                parts[2],
+                                str(body.get("draft_id", "")),
+                                body.get("values_checked") is True,
+                            )
+                        )
+                        return
                     if len(parts) == 4 and parts[3] == "test-changes":
                         self._json(console.test_changes(parts[2], bool(body.get("refresh"))))
                         return

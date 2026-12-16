@@ -166,6 +166,12 @@ color:var(--yellow);background:var(--yellow-bg)}
 .test-change{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:10px 0}
 .test-change-head{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline}
 .test-change p{margin:6px 0}
+.diff{margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);
+max-height:420px;overflow:auto;font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.diff .add{color:var(--green);background:var(--green-bg)}.diff .del{color:var(--red);background:var(--red-bg)}
+.diff div{min-height:1.5em}
+.pr-file>summary{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;padding:6px 0;cursor:pointer}
+.pr-file>summary::before{content:"▸";color:var(--muted,inherit)}.pr-file[open]>summary::before{content:"▾"}
 .decide{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .decide input{flex:1 1 220px;min-width:0}
 table.repo{table-layout:fixed;width:100%}
@@ -742,6 +748,7 @@ const DECISION_CLS = {accept: "PASS", reject: "hard", defer: "soft"};
 const DECISION_WORD = {accept: "Accepted", reject: "Rejected", defer: "Deferred"};
 function impactSection(storyId, setTodo) {
   const box = el("div");
+  let shown = null;
   async function load(refresh) {
     box.replaceChildren(working(refresh ? "Asking again" : "Comparing the story with the existing tests"));
     try { render(await postJSON(`/api/stories/${storyId}/test-changes`, {refresh})); }
@@ -756,8 +763,9 @@ function impactSection(storyId, setTodo) {
         again));
       return;
     }
+    shown = r;
     setTodo(r.open, r.actions.length);
-    box.replaceChildren(el("div", {}, body(r, true), again));
+    box.replaceChildren(el("div", {}, body(r, true), again, pullRequestSection(storyId, r.pull_request)));
   }
   function body(r, live) {
     return [
@@ -782,8 +790,11 @@ function impactSection(storyId, setTodo) {
       const go = decision => async () => {
         m.textContent = "";
         try {
-          await postJSON(`/api/stories/${storyId}/test-changes/${a.id}/decide`, {decision, reason: reason.value});
-          load(false);
+          a.decision = await postJSON(`/api/stories/${storyId}/test-changes/${a.id}/decide`, {decision, reason: reason.value});
+          shown.open = shown.actions.filter(x => !x.decision).length;
+          if (shown.pull_request) Object.assign(shown.pull_request,
+            {accepted: shown.actions.filter(x => x.decision && x.decision.decision === "accept").length, draft: null});
+          render(shown);  // in place, so the page keeps its scroll position
         } catch (e) { m.textContent = e.message; }
       };
       controls.replaceChildren(reason, el("button", {onclick: go("accept")}, "Accept"),
@@ -803,6 +814,59 @@ function impactSection(storyId, setTodo) {
       controls);
   }
   load(false);
+  return box;
+}
+
+// D31: accepted changes to the application's Kane tests, drafted as files, then a draft pull request.
+const FILE_WORD = {added: ["new", "PASS"], modified: ["changed", "soft"], deleted: ["removed", "hard"]};
+function diffView(text) {
+  return el("div", {class: "diff"}, text.split("\n").slice(2).map(l =>
+    el("div", {class: l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : ""}, l)));
+}
+function pullRequestSection(storyId, state) {
+  const box = el("div");
+  const post = (path, body, wait) => async () => {
+    const old = [...box.childNodes];
+    box.replaceChildren(el("div", {class: "card inset"}, working(wait)));
+    try { draw(await postJSON(`/api/stories/${storyId}/${path}`, body())); }
+    catch (e) { box.replaceChildren(...old, el("p", {class: "err", role: "alert"}, e.message)); }
+  };
+  function draw(st) {
+    if (!st) { box.replaceChildren(); return; }
+    const d = st.draft, done = st.opened, current = d && done && done.draft_id === d.draft_id;
+    const card = el("div", {class: "card inset"}, el("h3", {}, "Pull request for the application's tests"));
+    if (done) card.append(el("p", {}, current ? "Draft pull request opened: " : "Earlier pull request: ",
+      el("a", {href: done.url, target: "_blank", rel: "noopener noreferrer"}, done.url.replace("https://github.com/", ""))));
+    if (!d) {
+      card.append(el("p", {class: "muted"}, st.accepted
+        ? "GATE drafts the Kane test files for the changes you accepted. You review them before anything is sent to GitHub."
+        : "Accept at least one change above, and GATE can draft the test files for a pull request."),
+        el("button", {disabled: !st.accepted, onclick: post("test-files", () => ({}), "Drafting the test files")}, `Draft test files (${st.accepted} accepted)`));
+      box.replaceChildren(card);
+      return;
+    }
+    const flagged = d.files.some(f => f.check_values.length);
+    const n = k => d.files.filter(f => f.status === k).length;
+    const tick = el("input", {type: "checkbox"});
+    const go = el("button", {disabled: flagged, onclick: post("pull-request", () => ({draft_id: d.draft_id, values_checked: tick.checked}), "Opening the pull request")}, "Create draft pull request");
+    tick.onchange = () => { go.disabled = !tick.checked; };
+    card.append(
+      el("p", {}, el("b", {}, `${n("added")} new, ${n("modified")} changed, ${n("deleted")} removed`), d.model ? `, drafted by ${d.model}` : ""),
+      el("div", {}, d.files.map(f => el("details", {class: "pr-file", open: f.check_values.length > 0},
+        el("summary", {}, chip(...FILE_WORD[f.status]), el("b", {}, f.title), el("span", {class: "muted mono path"}, f.path.replace(".testmuai/tests/", ""))),
+        f.check_values.map(v => el("p", {class: "err"}, "Check this value. It isn't in the story or the old test: " + v)),
+        f.open_questions.length ? [el("p", {}, el("b", {}, "To settle before it can run")), el("ul", {}, f.open_questions.map(q => el("li", {}, q)))] : "",
+        diffView(f.diff)))),
+      d.follow_up.length ? el("details", {}, el("summary", {class: "muted"}, `${d.follow_up.length} accepted change(s) this pull request can't make`),
+        el("p", {class: "muted"}, "These are GATE's own scenarios, unit tests or Test Manager cases without a file. They are listed in the pull request."),
+        el("ul", {}, d.follow_up.map(a => el("li", {}, chip(a.action, "plain"), " ", el("b", {}, a.target), " ", a.title)))) : "");
+    if (!current) card.append(
+      el("p", {class: "muted"}, "This pushes a new branch to the application's GitHub repository and opens a draft pull request under your name. GATE never merges it. The tests will fail until the feature is built."),
+      flagged ? el("p", {}, el("label", {}, tick, " I checked the marked values")) : "",
+      el("div", {class: "decide"}, go, el("button", {class: "ghost", onclick: post("test-files", () => ({}), "Drafting the test files again")}, "Draft again")));
+    box.replaceChildren(card);
+  }
+  draw(state);
   return box;
 }
 

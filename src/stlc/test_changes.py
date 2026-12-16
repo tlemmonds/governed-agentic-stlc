@@ -10,7 +10,7 @@ obsolete tests. Everything after the model call is deterministic:
   call (by hash), each stored proposal, and every accept / reject / defer by a named human.
   The current decision on an action is derived from that log; nothing else stores it.
 
-GATE writes nothing outside its own log: accepting an action records the decision, and the
+Accepting an action writes nothing outside this log: it records the decision, and the
 accepted backlog is shown wherever the story is tested (the run's focus card, at HITL-2a).
 """
 
@@ -124,6 +124,27 @@ class TestChangeLog:
             if r.event == "record" and r.step == "test_changes:proposal":
                 return {**r.detail, "ts": r.ts}
         return None
+
+    def newest(self, step: str) -> dict[str, Any] | None:
+        """The detail of the newest record of ``step`` (D31: drafted files, pull requests)."""
+        for r in reversed(self._records()):
+            if r.step == step:
+                return {**r.detail, "ts": r.ts, "actor": r.actor}
+        return None
+
+    def writer(self) -> AuditLog:
+        return self._log()
+
+    def accepted_actions(self) -> list[dict[str, Any]]:
+        """The accept decisions on the newest proposal, each with its action's full text. A
+        change accepted in an earlier proposal and no longer suggested is left out, so two
+        wordings of one test can't both reach a pull request."""
+        decisions = self.decisions()
+        return [
+            {**d, "action": a}
+            for a in (self.latest() or {}).get("actions", [])
+            if (d := decisions.get(a["id"])) and d["decision"] == "accept"
+        ]
 
     def decisions(self) -> dict[str, dict[str, Any]]:
         """Action id -> its latest human decision (a later decision supersedes an earlier)."""

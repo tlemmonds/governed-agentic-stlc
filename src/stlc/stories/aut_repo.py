@@ -25,6 +25,7 @@ test's name mentions one of them, e.g. "cash advance").
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -34,6 +35,7 @@ from pydantic import BaseModel, Field
 
 TESTS_ROOT = ".testmuai/tests"
 EXPORTS_ROOT = "exports/playwright"
+CASE_MAP = ".testmuai/case-map.json"  # file -> Test Manager case, kept by the AUT's team
 NODE_ROOT = "test"
 MAX_FILES = 2000
 MAX_BYTES = 200_000
@@ -174,6 +176,21 @@ class AutRepo:
     def commit(self) -> str:
         return self._git("rev-parse", "--verify", f"{self.ref}^{{commit}}").decode().strip()
 
+    def read(self, commit: str, paths: list[str]) -> dict[str, str]:
+        """Committed Kane tests by path (D31 drafts from them); other paths are refused."""
+        if any(not p.startswith(TESTS_ROOT + "/") or ".." in p or "\n" in p for p in paths):
+            raise AutRepoError("only Kane tests can be read this way")
+        return self._read(commit, paths)
+
+    def _case_map(self, text: str) -> dict[str, str]:
+        """Test file -> its current Test Manager case. It outranks the case an export names,
+        which goes stale when the cases are recreated (as in a new TestMu organisation)."""
+        try:
+            rows = json.loads(text or "{}").get("cases", [])
+            return {r["file"]: r["tc"] for r in rows if r.get("file") and r.get("tc")}
+        except (ValueError, AttributeError, KeyError, TypeError):
+            return {}
+
     def _read(self, commit: str, paths: list[str]) -> dict[str, str]:
         """Blob contents at ``commit`` via one ``git cat-file --batch`` (no checkout, no write)."""
         if not paths:
@@ -211,7 +228,8 @@ class AutRepo:
             and p.endswith(".test.js")
             and not p.split("/")[-1].startswith("bugs.")
         ]
-        blobs = self._read(commit, kane + exports + node)
+        blobs = self._read(commit, [*kane, *exports, *node, CASE_MAP])
+        cases = self._case_map(blobs.get(CASE_MAP, ""))
         by_slug: dict[str, tuple[str, str | None]] = {}
         for p in exports:
             tc = _TC.search(blobs.get(p, ""))
@@ -235,7 +253,7 @@ class AutRepo:
                     title=title,
                     tags=_tags(meta.get("tags", "")),
                     requirements=sorted(ids & known),
-                    tc_id=tc,
+                    tc_id=cases.get(p) or tc,
                     export=export,
                 )
             )

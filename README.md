@@ -183,7 +183,7 @@ EVER-12"*, and the console:
    with its Test Manager case) and its unit and contract tests (`node --test`, one row per test
    case), each saying why it is listed: an acceptance criterion cites its suite, it names one of
    the story's BRD IDs, or (weakest, marked) it shares the story's topic. GATE and the application
-   stay in separate repositories, and GATE never writes to the application's. Then, under each acceptance criterion, the scenarios (`SC-###`)
+   stay in separate repositories, and GATE writes to the application's only through step 6. Then, under each acceptance criterion, the scenarios (`SC-###`)
    already in this repo for the requirements it links to, with expected values, tier and latest
    result (labelled with that run's bug preset). Then the **TestMu AI Test Manager** cases the story
    cites (`TC-#####`), and the ones it doesn't cite whose title or tags share at least two of the
@@ -200,7 +200,10 @@ EVER-12"*, and the console:
    card counts what is still undecided. Nothing is written to the tracker, Test Manager or the
    scenario catalog: accepted changes are listed on the story's runs for review at HITL-2a. The
    proposal is stored and reused until the story's inputs change, or you click **Ask again**;
-6. offers **Test this story**: a governed run that puts that story's requirements and findings first.
+6. turns accepted changes into a **draft pull request** on the application's repository (D31; off
+   unless `AUT_REPO_PULL_REQUESTS=1`). GATE drafts the Kane test files, you review the differences,
+   and your click opens the pull request. It needs `gh` signed in, and GATE never merges it;
+7. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
 With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with **GATE**, the intake agent (Claude Opus 5.5).
 Ask it things like *"what does EVER-12 cover and did it pass last time?"* or *"what should I run
@@ -283,7 +286,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D30) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D31) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 
