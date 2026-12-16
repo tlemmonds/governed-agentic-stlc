@@ -10,7 +10,7 @@ import os
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -50,6 +50,9 @@ class ServicingRules(BaseModel):
     CASH_ADVANCE_FEE_PCT: Decimal
     MIN_ADVANCE: Decimal
     PAYMENT_EQUAL_TO_INTEREST: Literal["accept", "reject", "unresolved"]
+    # Off unless a spec version's overlay turns them on (EVER-30, D32).
+    WHOLE_DOLLAR_ADVANCES: bool = False
+    ONE_ADVANCE_PER_DAY: bool = False
 
 
 class ConstantDependency(BaseModel):
@@ -115,6 +118,28 @@ def load_rules(path: Path | None = None) -> Rules:
 def default_rules() -> Rules:
     """Cached published-constant rules."""
     return load_rules()
+
+
+# Spec versions whose rules, cash-advance scenarios and criterion bindings differ from the
+# published ones (D32). Any other version has no overlay and uses rules.yaml as it is.
+SPEC_OVERLAYS = {"ever-30": "spec_ever-30.yaml"}
+
+
+def spec_overlay(spec_version: str) -> dict[str, Any]:
+    """The version's overlay, or ``{}``. A listed overlay that is missing raises: such a version
+    must never fall back to the published rules."""
+    name = SPEC_OVERLAYS.get(spec_version)
+    return yaml.safe_load((config_dir() / name).read_text(encoding="utf-8")) if name else {}
+
+
+def rules_for(spec_version: str) -> Rules:
+    """The rule constants a spec version is tested against."""
+    overlay = spec_overlay(spec_version)
+    if not overlay:
+        return default_rules()
+    rules = default_rules().with_overrides(overlay["rules"])
+    deps = {k: ConstantDependency.model_validate(v) for k, v in overlay["dependencies"].items()}
+    return rules.model_copy(update={"dependencies": {**rules.dependencies, **deps}})
 
 
 class ScopeGroup(BaseModel):

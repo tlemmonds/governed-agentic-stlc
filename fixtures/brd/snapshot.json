@@ -27,6 +27,15 @@
       "brd_version": "1.0.1",
       "derived_from": null,
       "derivation": null
+    },
+    "ever-30": {
+      "file": "brd_ever-30.html",
+      "sha256": "663c2e267017b14e8abb814a786334b2ca20975a5f1fd60cc82f045828a64ccf",
+      "source": "derived:v1.0.1",
+      "fetched_at": "2026-12-16T17:46:47+00:00",
+      "brd_version": "1.0.1",
+      "derived_from": "v1.0.1",
+      "derivation": "make_ever_30(v1.0.1): PROPOSED rules of story EVER-30 (whole dollars, $25 minimum, one advance per day) in FR-S6, AC-03, NEG-26, NEG-27, NEG-28 and NEG-30; hand-authored, owner approval pending"
     }
   }
 }

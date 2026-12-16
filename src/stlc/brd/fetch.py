@@ -8,14 +8,18 @@ reproducible and its input is identified by version and sha256 (recorded in the 
     {"current": "v1.0",
      "versions": {"v1.0": {"file", "sha256", "source", "fetched_at", "brd_version",
                            "derived_from": null},
-                  "pre_correction": {..., "derived_from": "v1.0", "derivation": "..."}}}
+                  "pre_correction": {..., "derived_from": "v1.0", "derivation": "..."},
+                  "ever-30": {..., "derived_from": "v1.0", "derivation": "..."}}}
 
 ``snapshot()`` adds a version (label defaults to ``v<BRD version>``), makes it current, and
 re-derives ``pre_correction`` from it so the demo variant differs from current only in NEG-38.
+``ever-30`` (proposed rules, D32) is re-derived the same way while the BRD still has the wording
+it changes; after that the earlier derivation stays as it was.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 from datetime import UTC, datetime
@@ -30,6 +34,7 @@ BRD_URL = "https://everdemo.onrender.com/brd.html"
 SNAPSHOT_DIR = REPO_ROOT / "fixtures" / "brd"
 MANIFEST = "snapshot.json"
 PRE_CORRECTION = "pre_correction"
+EVER_30 = "ever-30"
 
 # NEG-38 as it read before the 2026-08-26 amendment (BRD §12c quotes the original wording).
 _NEG38_ORIGINAL = (
@@ -39,6 +44,50 @@ _NEG38_ORIGINAL = (
 _DERIVATION = (
     "make_pre_correction(<derived_from>): NEG-38 restored to the original $142.41 wording "
     "and the §12c correction section removed"
+)
+
+# Story EVER-30, proposed (D32): (requirement, wording in the BRD, wording under the story).
+_EVER_30_CHANGES = [
+    (
+        "FR-S6",
+        "minimum $10; maximum such that",
+        "whole dollars only; minimum $25; one cash advance per loan per calendar day; "
+        "maximum such that",
+    ),
+    (
+        "FR-S6",
+        "the ceiling previously applied to the requested amount.</em>",
+        "the ceiling previously applied to the requested amount. Whole dollars, the $25 minimum "
+        "and the daily limit are proposed by EVER-30.</em>",
+    ),
+    (
+        "AC-03",
+        "An amount below $10, or whose draw (amount + 10% fee) exceeds available credit, is "
+        "rejected",
+        "An amount with cents, below $25, or whose draw (amount + 10% fee) exceeds available "
+        "credit, or a second advance on the loan on the same calendar day, is rejected",
+    ),
+    ("NEG-27", "available credit + $0.01", "available credit + $1"),
+    ("NEG-28", "Any amount ≥ $10 rejected", "Any amount ≥ $25 rejected"),
+    (
+        "NEG-30",
+        "Fee rounding: advance $10.05 → fee $1.005 → $1.01 half-up; draw $11.06 (§8 rounding rule)",
+        "Amount with cents: advance $25.50 → Rejected; balance unchanged (whole dollars only, so "
+        "the fee is always a whole number of cents)",
+    ),
+    (
+        "NEG-26",
+        "Requested $2,272.73 is accepted (fee rounded to cents first: draw exactly $2,500.00, "
+        "balance $12,000.00 = credit limit) and $2,272.74 is rejected (draw $2,500.01)",
+        "Requested $2,272 is accepted (fee $227.20, draw $2,499.20, balance $11,999.20) and "
+        "$2,273 is rejected (draw $2,500.30)",
+    ),
+]
+_EVER_30_CALLOUT = ("The minimum ($10) is unchanged.", "EVER-30 proposes a $25 minimum.")
+_EVER_30_DERIVATION = (
+    "make_ever_30(<derived_from>): PROPOSED rules of story EVER-30 (whole dollars, $25 minimum, "
+    "one advance per day) in FR-S6, AC-03, NEG-26, NEG-27, NEG-28 and NEG-30; hand-authored, "
+    "owner approval pending"
 )
 
 
@@ -87,6 +136,22 @@ def make_pre_correction(html: str) -> str:
     return out
 
 
+def make_ever_30(html: str) -> str:
+    """Derive the BRD as story EVER-30 proposes it. Only the listed wording changes."""
+
+    def swap(text: str, old: str, new: str, where: str) -> str:
+        if text.count(old) != 1:
+            raise ValueError(f"{where}: {old!r} not found exactly once in BRD html")
+        return text.replace(old, new)
+
+    for rid, old, new in _EVER_30_CHANGES:
+        entry = re.search(rf"<dt>{rid}</dt><dd>.*?</dd>", html, re.S)
+        if not entry:
+            raise ValueError(f"{rid} not found in BRD html")
+        html = html[: entry.start()] + swap(entry[0], old, new, rid) + html[entry.end() :]
+    return swap(html, *_EVER_30_CALLOUT, "amendment callout")
+
+
 def load_manifest(directory: Path = SNAPSHOT_DIR) -> Manifest:
     """Read the snapshot manifest."""
     return Manifest.model_validate_json((directory / MANIFEST).read_text(encoding="utf-8"))
@@ -94,6 +159,28 @@ def load_manifest(directory: Path = SNAPSHOT_DIR) -> Manifest:
 
 def _write(directory: Path, name: str, text: str) -> None:
     (directory / name).write_text(text, encoding="utf-8", newline="\n")
+
+
+def derive(
+    manifest: Manifest,
+    directory: Path,
+    name: str,
+    variant: str,
+    derivation: str,
+    derived_from: str,
+    now: str,
+) -> None:
+    """Write a derived variant and its manifest entry."""
+    manifest.versions[name] = SnapshotEntry(
+        file=f"brd_{name}.html",
+        sha256=sha256_text(variant),
+        source=f"derived:{derived_from}",
+        fetched_at=now,
+        brd_version=manifest.versions[derived_from].brd_version,
+        derived_from=derived_from,
+        derivation=derivation.replace("<derived_from>", derived_from),
+    )
+    _write(directory, f"brd_{name}.html", variant)
 
 
 def snapshot(
@@ -116,8 +203,8 @@ def snapshot(
         manifest = Manifest(current="", versions={})
 
     label = label or f"v{brd_version(html)}"
-    if label == PRE_CORRECTION:
-        raise ValueError(f"{PRE_CORRECTION!r} is derived, not snapshotted")
+    if label in (PRE_CORRECTION, EVER_30):
+        raise ValueError(f"{label!r} is derived, not snapshotted")
     digest = sha256_text(html)
     existing = manifest.versions.get(label)
     if existing and existing.sha256 != digest:
@@ -136,17 +223,9 @@ def snapshot(
     _write(directory, entry.file, html)
     manifest.versions[label] = entry
 
-    variant = make_pre_correction(html)
-    manifest.versions[PRE_CORRECTION] = SnapshotEntry(
-        file=f"brd_{PRE_CORRECTION}.html",
-        sha256=sha256_text(variant),
-        source=f"derived:{label}",
-        fetched_at=now,
-        brd_version=entry.brd_version,
-        derived_from=label,
-        derivation=_DERIVATION.replace("<derived_from>", label),
-    )
-    _write(directory, f"brd_{PRE_CORRECTION}.html", variant)
+    derive(manifest, directory, PRE_CORRECTION, make_pre_correction(html), _DERIVATION, label, now)
+    with contextlib.suppress(ValueError):  # the BRD moved on: keep the earlier derivation
+        derive(manifest, directory, EVER_30, make_ever_30(html), _EVER_30_DERIVATION, label, now)
     manifest.current = label
     _write(directory, MANIFEST, manifest.model_dump_json(indent=2) + "\n")
     return entry

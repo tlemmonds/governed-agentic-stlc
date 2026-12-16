@@ -27,7 +27,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from stlc.brd.requirements import BrdDocument
-from stlc.config import config_dir
+from stlc.config import config_dir, spec_overlay
 from stlc.execution.backend import ANCHOR_FIELDS, Observation
 from stlc.execution.kane_adapter import testid_for
 from stlc.execution.reconcile import Reconciliation, _eq, source_label
@@ -65,6 +65,13 @@ class CriterionBinding(BaseModel):
 def load_criteria(path: Path | None = None) -> list[CriterionBinding]:
     raw = yaml.safe_load((path or config_dir() / "criteria.yaml").read_text(encoding="utf-8"))
     return [CriterionBinding.model_validate(b) for b in raw.get("bindings", [])]
+
+
+def criteria_for(spec_version: str) -> list[CriterionBinding]:
+    """The bindings of a spec version: its overlay replaces those of the requirements it names."""
+    changed = spec_overlay(spec_version).get("criteria", {})
+    kept = [b for b in load_criteria() if b.requirement not in changed]
+    return kept + [CriterionBinding.model_validate(b) for bs in changed.values() for b in bs]
 
 
 def criterion_for(
@@ -155,7 +162,7 @@ def classify(
     max_retries: int,
     bindings: list[CriterionBinding] | None = None,
 ) -> list[Finding]:
-    bindings = load_criteria() if bindings is None else bindings
+    bindings = criteria_for(brd.spec_version) if bindings is None else bindings
     by_id = {s.id: s for s in scenarios}
     obs_by: dict[str, list[Observation]] = {}
     for o in observations:

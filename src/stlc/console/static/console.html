@@ -461,7 +461,7 @@ function md(src) {
 // --- home: "What would you like to test today?" ---------------------------------------------
 function runOptions(cfg) {
   const preset = el("select", {}, cfg.presets.map(p => el("option", {value: p}, p)));
-  const spec = el("select", {}, cfg.spec_versions.map(s => el("option", {value: s}, s)));
+  const spec = el("select", {}, cfg.spec_versions.map(s => el("option", {value: s}, (cfg.spec_labels || {})[s] || s)));
   const mode = el("select", {}, el("option", {value: "replay"}, "replay (recorded evidence)"),
     el("option", {value: "live", disabled: !cfg.allow_live}, cfg.allow_live ? "live (Kane + HyperExecute)" : "live (start the console with --allow-live)"));
   const node = el("div", {class: "row"},

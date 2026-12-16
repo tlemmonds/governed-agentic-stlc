@@ -1,0 +1,58 @@
+# PROPOSED, owner approval pending (D32). Overlay for spec version "ever-30" only: story
+# EVER-30, "Whole-dollar cash advances with a daily limit". rules.yaml, scenarios.yaml and
+# criteria.yaml stay the rules of every other version; nothing here applies to them.
+# Like them, this file is written by hand and holds INPUTS ONLY, never an expected value.
+label: "EVER-30 rules (proposed)"
+
+# Replace the same constants in rules.yaml.
+rules:
+  MIN_ADVANCE: "25"                # FR-S6, was 10
+  WHOLE_DOLLAR_ADVANCES: "true"    # FR-S6, NEG-30
+  ONE_ADVANCE_PER_DAY: "true"      # FR-S6
+
+# Replace or add the entry of each constant named here.
+dependencies:
+  MIN_ADVANCE:
+    patterns: ['minimum \$25', 'below \$25', '≥ \$25']
+  WHOLE_DOLLAR_ADVANCES:
+    patterns: ['whole dollars', 'with cents']
+  ONE_ADVANCE_PER_DAY:
+    patterns: ['calendar day']
+
+# The cash_advance scenarios of scenarios.yaml are replaced by these; its confirm-once, interest
+# and payment scenarios are kept as they are. A scenario with `prior_advance` takes that advance
+# first; `prior_days_ago` "1" then moves it back one day with the application's test-only control.
+cash_advance:
+  - {kind: cash_advance, amount: "500.00", tiers: [api, ui], covers: [AC-02, FR-S5, FR-S7],
+     title: "AC-02 headline advance $500 on L2001"}  # unchanged: keeps its ID
+  - {kind: cash_advance, amount: "25.50", tiers: [api], covers: [NEG-30, AC-03, FR-S6],
+     title: "Amount with cents rejected"}
+  - {kind: cash_advance, amount: "25.00", tiers: [api], covers: [AC-03, FR-S6],
+     title: "Minimum advance of $25 accepted"}
+  - {kind: cash_advance, amount: "24.00", tiers: [api], covers: [AC-03, FR-S6],
+     title: "$24, below the $25 minimum, rejected"}
+  - {kind: cash_advance, amount: "50.00", prior_advance: "100.00", prior_days_ago: "0",
+     tiers: [api], covers: [FR-S6, AC-03], title: "Second advance on the same day rejected"}
+  - {kind: cash_advance, amount: "50.00", prior_advance: "100.00", prior_days_ago: "1",
+     tiers: [api], covers: [FR-S6], title: "Advance allowed again the next day"}
+  # Whole dollars cannot reach a $2,500.00 draw, so the exact boundary uses $1,100 available.
+  - {kind: cash_advance, amount: "1000.00", balance: "10900.00", tiers: [api], covers: [FR-S6],
+     title: "Draw exactly equals available credit"}
+  - {kind: cash_advance, amount: "2272.00", tiers: [api], covers: [NEG-26, FR-S6],
+     title: "Largest whole-dollar advance within available credit"}
+  - {kind: cash_advance, amount: "2273.00", tiers: [api], covers: [NEG-26, AC-03, FR-S6],
+     title: "One dollar more: draw over available credit"}
+  - {kind: cash_advance, amount: "2500.00", tiers: [api], covers: [NEG-26, FR-S6],
+     title: "Requested equals available credit (draw exceeds it)"}  # unchanged: keeps its ID
+  - {kind: cash_advance, amount: "2501.00", tiers: [api], covers: [NEG-27],
+     title: "Available credit plus one dollar"}
+  - {kind: cash_advance, amount: "25.00", balance: "12000.00", tiers: [api], covers: [NEG-28],
+     title: "No available credit"}
+
+# Replace the criteria.yaml bindings of the requirements named here (an empty list drops them).
+criteria:
+  NEG-30: []  # states no expected amount any more: a rejection
+  NEG-26:
+    - {requirement: NEG-26, kind: cash_advance, inputs: {amount: "2272.00"}, field: fee, amount: 2}
+    - {requirement: NEG-26, kind: cash_advance, inputs: {amount: "2272.00"}, field: draw, amount: 3}
+    - {requirement: NEG-26, kind: cash_advance, inputs: {amount: "2272.00"}, field: new_balance, amount: 4}

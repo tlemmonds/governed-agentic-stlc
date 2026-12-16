@@ -189,8 +189,9 @@ TOOLS: list[dict[str, Any]] = [
             },
             "spec_version": {
                 "type": "string",
-                "enum": ["current", "pre_correction"],
-                "description": "BRD version; 'pre_correction' is the demo's uncorrected spec.",
+                "enum": ["current", "pre_correction", "ever-30"],
+                "description": "BRD version; 'pre_correction' is the demo's uncorrected spec; "
+                "'ever-30' is the proposed rules of story EVER-30, only for testing that story.",
             },
             "mode": {
                 "type": "string",

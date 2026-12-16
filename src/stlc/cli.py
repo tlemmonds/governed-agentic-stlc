@@ -43,7 +43,7 @@ def brd_show(spec_version: str = typer.Option("current", "--spec-version")) -> N
     from collections import Counter
 
     from stlc.brd import check_rules_against_brd, ingest
-    from stlc.config import default_rules
+    from stlc.config import rules_for
 
     brd = ingest(spec_version)
     console.print(
@@ -51,7 +51,7 @@ def brd_show(spec_version: str = typer.Option("current", "--spec-version")) -> N
     )
     console.print(dict(Counter(r.family for r in brd.requirements.values())))
     console.print(f"out of scope: {[r.id for r in brd.requirements.values() if not r.in_scope]}")
-    drift = check_rules_against_brd(brd, default_rules())
+    drift = check_rules_against_brd(brd, rules_for(brd.spec_version))
     console.print("rules drift: " + (", ".join(d.constant for d in drift) if drift else "none"))
 
 
@@ -377,7 +377,7 @@ def impact_cmd(
     from collections import Counter
 
     from stlc.brd import ingest
-    from stlc.config import default_rules
+    from stlc.config import rules_for
     from stlc.impact import impact, scenarios_from_bundle
     from stlc.runner import RUNS_ROOT
     from stlc.scenarios import ScenarioRegistry
@@ -385,7 +385,7 @@ def impact_cmd(
     pairs = dict(c.split("=", 1) for c in change)
     bundle = RUNS_ROOT / run_id / "bundle.json" if run_id else _latest_bundle()
     spec_version, overrides, scenarios = scenarios_from_bundle(bundle)
-    rules = default_rules().with_overrides(overrides)  # the run's human decisions (D6)
+    rules = rules_for(spec_version).with_overrides(overrides)  # the run's human decisions (D6)
     rep = impact(pairs, scenarios, ingest(spec_version), rules, ScenarioRegistry())
     changes = ", ".join(f"{k} {rep.old_values[k]} -> {v}" for k, v in rep.change.items())
     console.print(f"[bold]Impact of {changes}[/] on {bundle.parent.name}")

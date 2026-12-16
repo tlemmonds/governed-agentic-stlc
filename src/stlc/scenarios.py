@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from stlc.audit import sha256_json
 from stlc.brd.requirements import BrdDocument, Persona
-from stlc.config import REPO_ROOT, Rules, config_dir
+from stlc.config import REPO_ROOT, Rules, config_dir, spec_overlay
 from stlc.coverage.materialize import materialize
 from stlc.coverage.model import Case
 from stlc.oracle import Application, LoanState, apply_payment, cash_advance, underwrite
@@ -126,6 +126,16 @@ def scenario_key(kind: str, inputs: dict[str, str]) -> str:
 
 def load_catalog(path: Path | None = None) -> dict:
     return yaml.safe_load((path or config_dir() / "scenarios.yaml").read_text(encoding="utf-8"))
+
+
+def catalog_for(spec_version: str) -> dict:
+    """The catalog a spec version is tested with: its overlay replaces the cash_advance
+    scenarios and leaves the rest (D32)."""
+    catalog = load_catalog()
+    if overlay := spec_overlay(spec_version):
+        kept = [i for i in catalog["servicing"] if i["kind"] != "cash_advance"]
+        catalog["servicing"] = overlay["cash_advance"] + kept
+    return catalog
 
 
 def servicing_login_variables() -> dict[str, str]:
@@ -258,7 +268,18 @@ def servicing_scenarios(catalog: dict, rules: Rules, registry: ScenarioRegistry)
         derivation: tuple[str, ...] = ()
         if kind in ("cash_advance", "cash_advance_double_confirm"):
             inputs["amount"] = item["amount"]
-            o = cash_advance(loan, item["amount"], rules)
+            advanced_today = False
+            if prior := item.get("prior_advance"):  # taken first, today or a day earlier (D32)
+                first = cash_advance(loan, prior, rules)
+                if first.status != "accepted":
+                    raise ValueError(f"{item['title']}: the first advance is {first.rejection}")
+                inputs |= {"prior_advance": prior, "prior_days_ago": item["prior_days_ago"]}
+                advanced_today = item["prior_days_ago"] == "0"
+                loan = loan.model_copy(update={"current_balance": first.new_balance})
+                derivation = (
+                    f"first advance {prior}: draw {first.draw}, balance {first.new_balance}",
+                )
+            o = cash_advance(loan, item["amount"], rules, advanced_today)
             if o.status == "accepted":
                 expected = {
                     "status": "accepted",
@@ -334,7 +355,7 @@ def build_scenarios(
     catalog: dict | None = None,
 ) -> list[Scenario]:
     """All scenarios for a run, deduplicated by key, in a stable order."""
-    catalog = catalog or load_catalog()
+    catalog = catalog or catalog_for(brd.spec_version)
     all_s = (
         persona_scenarios(brd.personas, rules, registry)
         + ui_variant_scenarios(

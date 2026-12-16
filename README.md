@@ -286,7 +286,7 @@ scenarios/   registry.json: immutable SC-### IDs (append-only)
 src/stlc/    graph.py · state.py · hitl.py · audit.py · llm_gateway.py · findings.py · rtm.py · gating.py · impact.py
              brd/ · oracle/ · agents/ · coverage/ · execution/ · report/ · console/ (web UI)
              demo/ (the only code that touches AUT bug flags; launch.py starts/resumes runs under it)
-docs/        DECISIONS.md (owner decisions D1–D31) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
+docs/        DECISIONS.md (owner decisions D1–D32) · AUT_OBSERVATIONS.md · TOOLING_NOTES.md
 vendor/      vendored Kane/HyperExecute stages + tracked patches (PROVENANCE.md)
 ```
 

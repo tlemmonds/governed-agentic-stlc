@@ -27,7 +27,7 @@ from stlc.audit import AuditLog, sha256_json
 from stlc.brd import check_rules_against_brd, ingest
 from stlc.brd.requirements import BrdDocument
 from stlc.change import inventory
-from stlc.config import Rules, default_rules, load_scope
+from stlc.config import Rules, load_scope, rules_for, spec_overlay
 from stlc.coverage.engine import CoverageEngine
 from stlc.coverage.model import ParameterModel, load_model
 from stlc.defects import (
@@ -153,7 +153,7 @@ def _brd(state: PipelineState) -> BrdDocument:
 
 
 def _rules(state: PipelineState) -> Rules:
-    return default_rules().with_overrides(state.rules_overrides)
+    return rules_for(state.brd.spec_version).with_overrides(state.rules_overrides)
 
 
 # --- Nodes -----------------------------------------------------------------------------------
@@ -162,7 +162,8 @@ def _rules(state: PipelineState) -> Rules:
 @node("ingest_brd")
 def ingest_brd(state: PipelineState, deps: Deps) -> dict:
     brd = ingest(state.spec_version)
-    drift = check_rules_against_brd(brd, default_rules())
+    drift = check_rules_against_brd(brd, rules_for(brd.spec_version))
+    overlay = spec_overlay(brd.spec_version)
     model = load_model()
     t = target_strength(model.requirements, load_gating())
     deps.audit.append(
@@ -180,6 +181,8 @@ def ingest_brd(state: PipelineState, deps: Deps) -> dict:
             "model": model.name,
             "model_fingerprint": model.fingerprint(),
             "target_strength": t,
+            # D32: only a version with its own rules records them here
+            **({"spec_rules": overlay["rules"]} if overlay else {}),
         },
     )
     ref = BrdRef(spec_version=brd.spec_version, version=brd.version, sha256=brd.sha256)
@@ -253,7 +256,8 @@ def analyse(state: PipelineState, deps: Deps) -> dict:
 
 @node("hitl_1")
 def hitl_1(state: PipelineState, deps: Deps) -> dict:
-    q = select_question(default_rules(), state.analysis.ambiguities if state.analysis else [])
+    ambiguities = state.analysis.ambiguities if state.analysis else []
+    q = select_question(rules_for(state.brd.spec_version), ambiguities)
     if q is None:
         return {}
     stored = deps.decisions.get(q.id)

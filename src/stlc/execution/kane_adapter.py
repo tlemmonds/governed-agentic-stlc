@@ -19,7 +19,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -158,8 +160,12 @@ LOGIN_TEXT = (
 )
 
 
-def objective(s: Scenario, base_url: str, persona_ids: dict[str, str]) -> str:
-    """Deterministic Kane objective for a UI scenario (inputs only, no expected values)."""
+def objective(
+    s: Scenario, base_url: str, persona_ids: dict[str, str], whole_dollars: bool = False
+) -> str:
+    """Deterministic Kane objective for a UI scenario (inputs only, no expected values).
+
+    ``whole_dollars``: the advance field takes no cents (EVER-30), so 500.00 is typed as 500."""
     if s.kind in ("persona_flow", "underwriting"):
         persona = persona_ids[s.inputs.get("customer_id") or s.inputs["ui_persona"]]
         bank = "bank-continue" if s.inputs["bank_verified"] == "True" else "skip-bank"
@@ -186,17 +192,20 @@ def objective(s: Scenario, base_url: str, persona_ids: dict[str, str]) -> str:
             )
         return text + " Verify that the element with data-testid 'decision-value' is displayed."
     portal = f"Go to {base_url}/portal and wait 2 seconds. {LOGIN_TEXT}"
+    advance = s.inputs.get("amount", "")
+    if whole_dollars:
+        advance = advance.removesuffix(".00")
     if s.kind == "cash_advance":
         stores = _stores(s.kind, UI_FIELDS["cash_advance"])
         return (
-            f"{portal} Enter {s.inputs['amount']} in the field with data-testid 'in-advance', "
+            f"{portal} Enter {advance} in the field with data-testid 'in-advance', "
             "click 'advance-continue', wait 2 seconds, then click the 'Confirm cash advance' "
             "button once and wait 2 seconds. On the receipt, "
             f"{stores}. Verify that the element with data-testid 'new-balance' is displayed."
         )
     if s.kind == "cash_advance_double_confirm":
         return (
-            f"{portal} Enter {s.inputs['amount']} in the field with data-testid 'in-advance', "
+            f"{portal} Enter {advance} in the field with data-testid 'in-advance', "
             "click 'advance-continue' and wait 2 seconds. Double-click the 'Confirm cash "
             "advance' button and wait 2 seconds. "
             f"On the page that follows, {_store(s.kind, 'new_balance')}; then "
@@ -334,9 +343,14 @@ class KaneUI:
         timeout_s: int = 300,
         workers: int = 1,
         build_name: str = "governed-stlc",
+        whole_dollars: bool = False,
+        reset_between_attempts: bool = False,
     ):
         self.workdir, self.base_url = Path(workdir), base_url
         self.timeout_s, self.workers, self.build_name = timeout_s, workers, build_name
+        self.whole_dollars = whole_dollars
+        # EVER-30: an attempt that failed after booking its advance uses up the loan's day
+        self.reset_between_attempts = reset_between_attempts
         self.persona_ids = load_catalog().get("ui_persona_ids", {})
         self.login_variables = servicing_login_variables()
         self.exports: dict[str, Path] = {}  # scenario id -> exported test.py
@@ -350,9 +364,9 @@ class KaneUI:
         values = {name: {"value": value} for name, value in self.login_variables.items()}
         path.write_text(json.dumps(values, indent=2), encoding="utf-8")
 
-    def _run_one(self, s: Scenario) -> Observation:
+    def _run_one(self, s: Scenario, reset: Callable[[], None] | None = None) -> Observation:
         try:
-            return self._author(s)
+            return self._author(s, reset)
         except Exception as exc:  # noqa: BLE001 - one broken flow is evidence, not a crash
             return Observation(
                 scenario_id=s.id,
@@ -380,12 +394,12 @@ class KaneUI:
     def max_steps_for(self, s: Scenario) -> int:
         return MAX_STEPS * self._passes(s)
 
-    def _author(self, s: Scenario) -> Observation:
+    def _author(self, s: Scenario, reset: Callable[[], None] | None = None) -> Observation:
         sc_dir = self.workdir / "kane" / s.id
         sc_dir.mkdir(parents=True, exist_ok=True)
         timeout_s = self.timeout_for(s)
         args = {
-            "objective": objective(s, self.base_url, self.persona_ids),
+            "objective": objective(s, self.base_url, self.persona_ids, self.whole_dollars),
             "sc_id": s.id,
             "req": s.covers[0],
             "title": s.title,
@@ -398,7 +412,9 @@ class KaneUI:
         (sc_dir / "args.json").write_text(json.dumps(args, indent=2), encoding="utf-8")
         started = time.time()
         infra: list[str] = []
-        for _ in range(1 + AUTHORING_RETRIES):
+        for attempt in range(1 + AUTHORING_RETRIES):
+            if attempt and reset:
+                reset()
             stdout, stderr, timed_out = _run_tree(
                 [sys.executable, "-c", _DRIVER, str(sc_dir / "args.json")],
                 cwd=self.workdir / "vendor",
@@ -523,8 +539,9 @@ class KaneUI:
             out = list(pool.map(self._run_one, apply_flows))
         for s in portal:
             aut.reset_loan(s.inputs["loan_id"])
+            between = partial(aut.reset_loan, s.inputs["loan_id"])
             try:
-                out.append(self._run_one(s))
+                out.append(self._run_one(s, between if self.reset_between_attempts else None))
             finally:
                 aut.reset_loan(s.inputs["loan_id"])
         return out

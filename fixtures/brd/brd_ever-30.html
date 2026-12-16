@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EverDemo Lending — Business Requirements Document</title>
+<style>
+  :root {
+    --ground: #F6F5F0; --surface: #FFFFFF; --surface-2: #F1F2EC;
+    --ink: #16211E; --muted: #5C6963; --line: #E5E6DF;
+    --brand: #0F6E56; --brand-deep: #0A4F3E; --brand-tint: #E3F1EC;
+    --brass: #A8823C; --brass-tint: #F4ECDA;
+    --good: #1B8A5A; --warn: #A9761A; --crit: #B23B3B;
+    --serif: "Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+    --sans: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono: ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #0D1512; --surface: #15201C; --surface-2: #1B2723;
+      --ink: #EAF1ED; --muted: #90A199; --line: #26332E;
+      --brand: #39B790; --brand-deep: #2A9576; --brand-tint: #12312A;
+      --brass: #C9A45C; --brass-tint: #241F13;
+      --good: #46B884; --warn: #CFA155; --crit: #D9736F;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: var(--sans); line-height: 1.62; font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .doc { max-width: 860px; margin: 0 auto; padding: 0 24px 100px; }
+
+  /* Masthead */
+  header.mast {
+    border-bottom: 3px solid var(--brand); margin-bottom: 40px;
+    padding: 40px 0 26px;
+  }
+  .wordmark { display: inline-flex; align-items: center; gap: 9px; font-family: var(--serif); font-size: 20px; font-weight: 600; letter-spacing: -.3px; color: var(--ink); text-decoration: none; }
+  .wordmark .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 15px; }
+  .wordmark .light { color: var(--muted); font-weight: 500; }
+  h1.title { font-family: var(--serif); font-size: clamp(1.9rem, 4.5vw, 2.7rem); line-height: 1.1; letter-spacing: -.8px; margin: 20px 0 6px; text-wrap: balance; }
+  .subtitle { color: var(--muted); font-size: 17px; margin: 0 0 22px; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 26px; font-size: 13px; color: var(--muted); }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .demo-tag { display: inline-block; margin-top: 16px; font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--crit); background: color-mix(in srgb, var(--crit) 12%, transparent); border-radius: 5px; padding: 4px 10px; }
+
+  /* TOC */
+  nav.toc { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 22px; margin-bottom: 44px; }
+  nav.toc h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0 0 12px; }
+  nav.toc ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 34px; font-size: 14px; }
+  @media (max-width: 620px) { nav.toc ol { columns: 1; } }
+  nav.toc li { margin-bottom: 7px; break-inside: avoid; }
+  nav.toc a { color: var(--brand-deep); text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+
+  section { margin-bottom: 46px; }
+  h3.subsec { font-family: var(--serif); font-size: 1.08rem; letter-spacing: -.2px; margin: 30px 0 10px; color: var(--brand-deep); }
+  p.dateline { font-size: 12px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 18px; }
+  h2.sec { font-family: var(--serif); font-size: 1.5rem; letter-spacing: -.4px; margin: 0 0 4px; padding-top: 8px; border-top: 1px solid var(--line); padding-top: 26px; }
+  h2.sec .num { color: var(--brass); font-weight: 600; margin-right: 12px; }
+  h3 { font-size: 1.08rem; letter-spacing: -.2px; margin: 28px 0 8px; }
+  p { margin: 0 0 14px; }
+  ul, ol.body { margin: 0 0 14px; padding-left: 22px; }
+  li { margin-bottom: 6px; }
+  strong { font-weight: 650; }
+  a { color: var(--brand-deep); }
+  code { font-family: var(--mono); font-size: .88em; background: var(--surface-2); padding: 1px 6px; border-radius: 5px; }
+
+  .lead { font-size: 17px; color: var(--ink); }
+  .callout { background: var(--brand-tint); border-left: 3px solid var(--brand); border-radius: 0 10px 10px 0; padding: 14px 18px; margin: 18px 0; font-size: 14.5px; }
+  .callout.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); border-color: var(--warn); }
+
+  /* Requirement id chip */
+  .rid { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--brass); background: var(--brass-tint); border-radius: 5px; padding: 2px 7px; margin-right: 8px; white-space: nowrap; }
+
+  /* Requirement list */
+  dl.reqs { margin: 0; }
+  dl.reqs > div { display: grid; grid-template-columns: 92px 1fr; gap: 4px 14px; padding: 11px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  dl.reqs dt { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--brass); padding-top: 2px; }
+  dl.reqs dd { margin: 0; }
+  @media (max-width: 560px) { dl.reqs > div { grid-template-columns: 1fr; } dl.reqs dt { padding-top: 0; } }
+
+  /* Tables */
+  .tw { overflow-x: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 520px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  thead th { background: var(--surface-2); font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 650; }
+  tbody tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 12.5px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 650; padding: 2px 9px; border-radius: 20px; white-space: nowrap; }
+  .pill.ap { background: var(--brand-tint); color: var(--brand-deep); }
+  .pill.co { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+  .pill.de { background: color-mix(in srgb, var(--crit) 14%, transparent); color: var(--crit); }
+  .pill.rf { background: var(--surface-2); color: var(--muted); }
+
+  footer.foot { border-top: 1px solid var(--line); margin-top: 50px; padding-top: 22px; font-size: 12.5px; color: var(--muted); }
+  footer.foot a { color: var(--brand-deep); }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <header class="mast">
+    <a class="wordmark" href="/"><span class="mark">E</span> EverDemo <span class="light">Lending</span></a>
+    <h1 class="title">Business Requirements Document</h1>
+    <p class="subtitle">Consumer lending platform — origination &amp; servicing. The application under test for an agentic SDLC demonstration.</p>
+    <div class="meta">
+      <span>Version <b>1.0.1</b></span>
+      <span>Status <b>Baseline</b></span>
+      <span>Last updated <b>2026-10-02</b></span>
+      <span>Owner <b>Solutions Architecture</b></span>
+    </div>
+    <span class="demo-tag">Demo environment — not a real lender</span>
+  </header>
+
+  <nav class="toc">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#purpose">Purpose &amp; background</a></li>
+      <li><a href="#scope">Scope</a></li>
+      <li><a href="#users">Users &amp; test-data personas</a></li>
+      <li><a href="#decisioning">Business rules — underwriting</a></li>
+      <li><a href="#origination">Functional — origination</a></li>
+      <li><a href="#servicing">Functional — servicing</a></li>
+      <li><a href="#admin">Functional — account &amp; admin</a></li>
+      <li><a href="#money">Money math (deterministic)</a></li>
+      <li><a href="#data">Data model &amp; identifiers</a></li>
+      <li><a href="#api">API surface</a></li>
+      <li><a href="#nfr">Non-functional requirements</a></li>
+      <li><a href="#testability">Testability &amp; acceptance criteria</a></li>
+      <li><a href="#negative">Negative &amp; boundary criteria</a></li>
+      <li><a href="#neg38-correction">Correction to NEG-38</a></li>
+    </ol>
+  </nav>
+
+  <section id="purpose">
+    <h2 class="sec"><span class="num">1</span>Purpose &amp; background</h2>
+    <p class="lead">EverDemo Lending is a generic, self-contained consumer-lending web application — a fixed-rate personal-loan origination and servicing platform. It exists to stand in for a real lender's stack as the <strong>application under test (AUT)</strong> in a demonstration of an AI-centric, agentic software-development lifecycle.</p>
+    <p>The goal of the demonstration is to prove that an agentic testing toolchain (KaneAI authoring + Kane CLI execution) can validate the class of scenarios a mature banking QA team relies on: not just UI clicks, but flows that <strong>pull data from the backend, compute an expected result from business rules, drive a UI action, and reconcile the on-screen result against the backend to the cent.</strong></p>
+    <div class="callout">
+      <strong>Design intent.</strong> Every money value on a demo path is deterministic and documented — no random values. Every stored fact is exposed at a browser-openable JSON endpoint so the value rendered in the UI and the value at the API trace to a single computation. This is what makes "verify the UI against the backend" a first-class, reproducible test.
+    </div>
+  </section>
+
+  <section id="scope">
+    <h2 class="sec"><span class="num">2</span>Scope</h2>
+    <h3>In scope</h3>
+    <ul>
+      <li><strong>Origination</strong> — a multi-step application intake ending in a deterministic underwriting decision (Approve / Counter-Offer / Decline / RFAI) and, on acceptance, a booked loan.</li>
+      <li><strong>Servicing</strong> — a customer portal: sign-in, loan dashboard, amortization schedule, <strong>cash advance</strong>, and <strong>payments</strong>, each recomputing loan state on the backend.</li>
+      <li><strong>Account management</strong> — customer profile creation through the apply flow; a no-auth admin console for managing accounts, loans, and applications as test data.</li>
+      <li><strong>Support chat</strong> — an embedded assistant surface for account/servicing questions.</li>
+    </ul>
+    <h3>Out of scope</h3>
+    <ul>
+      <li>Real money movement, real credit-bureau pulls, KYC/identity verification, and production banking integrations.</li>
+      <li>Regulatory compliance, production security hardening, and the admin console in any real deployment.</li>
+    </ul>
+  </section>
+
+  <section id="users">
+    <h2 class="sec"><span class="num">3</span>Users &amp; test-data personas</h2>
+    <p>The system seeds a fixed catalog of personas that exercise every branch of the decision engine and the servicing flow. This catalog <em>is</em> the golden test data — each persona has a documented expected outcome derived from the business rules in §4.</p>
+    <div class="tw">
+      <table>
+        <thead>
+          <tr><th>Persona</th><th>ID</th><th class="num">Requested</th><th class="num">Income</th><th class="num">Score</th><th class="num">Debt/mo</th><th>Bank</th><th>Expected</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Ava Bennett</td><td><code>C1001</code></td><td class="num">25,000</td><td class="num">60,000</td><td class="num">740</td><td class="num">800</td><td>✓</td><td><span class="pill ap">Approve</span></td></tr>
+          <tr><td>Marcus Hale</td><td><code>C1002</code></td><td class="num">30,000</td><td class="num">40,000</td><td class="num">680</td><td class="num">1,000</td><td>✓</td><td><span class="pill co">Counter-Offer</span></td></tr>
+          <tr><td>Dana Ortiz</td><td><code>C1003</code></td><td class="num">10,000</td><td class="num">50,000</td><td class="num">620</td><td class="num">2,200</td><td>✓</td><td><span class="pill de">Decline · DTI</span></td></tr>
+          <tr><td>Leo Fischer</td><td><code>C1004</code></td><td class="num">8,000</td><td class="num">45,000</td><td class="num">540</td><td class="num">600</td><td>✓</td><td><span class="pill de">Decline · credit</span></td></tr>
+          <tr><td>Ravi Nair</td><td><code>C1005</code></td><td class="num">12,000</td><td class="num">55,000</td><td class="num">700</td><td class="num">900</td><td>—</td><td><span class="pill rf">RFAI · bank</span></td></tr>
+          <tr><td>Nina Castellano</td><td><code>C2001</code></td><td class="num">—</td><td class="num">90,000</td><td class="num">760</td><td class="num">1,100</td><td>✓</td><td>Servicing (loan <code>L2001</code>)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="callout">Nina is the <strong>servicing hero</strong>: a pre-booked loan <code>L2001</code> with an existing balance, used for the cash-advance and payment reconciliation flows. Default demo credential: <code>nina.castellano</code> / <code>Demo1234!</code>.</p>
+  </section>
+
+  <section id="decisioning">
+    <h2 class="sec"><span class="num">4</span>Business rules — underwriting</h2>
+    <p>Underwriting is a pure, rule-based function: identical inputs always yield identical output. It returns exactly one decision — <strong>Approve</strong>, <strong>Counter-Offer</strong>, <strong>Decline</strong>, or <strong>RFAI</strong> (Request For Additional Information).</p>
+
+    <h3>Thresholds</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Rule</th><th>Constant</th><th class="num">Value</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td>Minimum annual income</td><td><code>MIN_ANNUAL_INCOME</code></td><td class="num">$24,000</td><td>Below → Decline</td></tr>
+          <tr><td>Credit-score floor</td><td><code>CREDIT_FLOOR</code></td><td class="num">580</td><td>Below → Decline</td></tr>
+          <tr><td>DTI hard ceiling</td><td><code>DTI_HARD_CEILING</code></td><td class="num">0.45</td><td>Above → Decline</td></tr>
+          <tr><td>Income-multiple cap</td><td><code>INCOME_MULTIPLE_CAP</code></td><td class="num">0.50</td><td>Max principal = income × cap</td></tr>
+          <tr><td>Counter-offer floor</td><td><code>COUNTER_OFFER_FLOOR</code></td><td class="num">$1,000</td><td>Max eligible below → Decline</td></tr>
+          <tr><td>Default term</td><td><code>DEFAULT_TERM_MONTHS</code></td><td class="num">12</td><td>Months</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Pricing tiers (first match wins, top-down)</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Tier</th><th class="num">Min score</th><th class="num">Max DTI</th><th class="num">APR</th></tr></thead>
+        <tbody>
+          <tr><td>A</td><td class="num">720</td><td class="num">0.36</td><td class="num">12.99%</td></tr>
+          <tr><td>B</td><td class="num">660</td><td class="num">0.45</td><td class="num">17.99%</td></tr>
+          <tr><td>C</td><td class="num">580</td><td class="num">0.45</td><td class="num">24.99%</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decision sequence</h3>
+    <dl class="reqs">
+      <div><dt>BR-01</dt><dd><strong>RFAI</strong> when a required underwriting input (income, credit score, monthly debt, bank verification) is missing.</dd></div>
+      <div><dt>BR-02</dt><dd><strong>RFAI</strong> when bank verification is not yet complete. Completing bank verification (Plaid sandbox link) re-arms decisioning.</dd></div>
+      <div><dt>BR-03</dt><dd><strong>Decline</strong> on any hard-stop: income &lt; minimum, score &lt; floor, or DTI &gt; ceiling. <code>DTI = monthlyDebt ÷ (annualIncome ÷ 12)</code>.</dd></div>
+      <div><dt>BR-04</dt><dd><strong>Decline</strong> when no pricing tier fits the score/DTI profile.</dd></div>
+      <div><dt>BR-05</dt><dd><strong>Counter-Offer</strong> at <code>maxEligible = ⌊income × 0.5⌋</code> when the requested amount exceeds eligibility but max eligible ≥ the counter-offer floor.</dd></div>
+      <div><dt>BR-06</dt><dd><strong>Decline</strong> when the requested amount exceeds eligibility and max eligible is below the counter-offer floor.</dd></div>
+      <div><dt>BR-07</dt><dd><strong>Approve</strong> at the requested amount, priced at the selected tier's APR, when it is within eligibility.</dd></div>
+    </dl>
+    <div class="callout warn"><strong>Change-propagation seam.</strong> <code>INCOME_MULTIPLE_CAP</code> is the deliberate lever for the SDLC demo: change this one rule and the effect cascades — Marcus's outcome flips between Approve and Counter-Offer, the booked principal changes, and every downstream schedule shifts. It is the single visible change that flexes the whole author → automate → verify loop.</div>
+  </section>
+
+  <section id="origination">
+    <h2 class="sec"><span class="num">5</span>Functional — origination</h2>
+    <p>The apply flow is a stepped wizard; each step has its own URL so an automation agent sees discrete navigation rather than an in-place state loop.</p>
+    <dl class="reqs">
+      <div><dt>FR-O1</dt><dd><strong>Applicant info</strong> — personal identity (name, DOB, SSN) and contact (address, email, mobile).</dd></div>
+      <div><dt>FR-O2</dt><dd><strong>Confirmation</strong> — required consents/attestations before pre-qualification.</dd></div>
+      <div><dt>FR-O3</dt><dd><strong>Pre-qualification</strong> — an interstitial computes and presents an indicative offer from the requested amount.</dd></div>
+      <div><dt>FR-O4</dt><dd><strong>Bank details</strong> — bank name, routing, and account (no production Plaid; sandbox verification only).</dd></div>
+      <div><dt>FR-O5</dt><dd><strong>Income</strong> — income source, employer, pay frequency, next pay date, take-home; plus credit score and monthly debt used for decisioning.</dd></div>
+      <div><dt>FR-O6</dt><dd><strong>Decision</strong> — the deterministic engine (§4) returns Approve / Counter-Offer / Decline / RFAI and the UI branches accordingly.</dd></div>
+      <div><dt>FR-O7</dt><dd><strong>Approval &amp; e-sign</strong> — required consents and a typed-name electronic signature; only Approve / Counter-Offer states are signable.</dd></div>
+      <div><dt>FR-O8</dt><dd><strong>Account setup</strong> — the applicant creates their servicing login (username + password). This creates the customer profile / account.</dd></div>
+      <div><dt>FR-O9</dt><dd><strong>Booking</strong> — a signed application books a loan (clean, no starting balance): Approve books the approved amount; Counter-Offer books the countered amount. The loan is linked to the new customer account.</dd></div>
+      <div><dt>FR-O10</dt><dd><strong>Confirmation</strong> — the applicant is directed to the servicing portal with their new credentials.</dd></div>
+    </dl>
+  </section>
+
+  <section id="servicing">
+    <h2 class="sec"><span class="num">6</span>Functional — servicing</h2>
+    <h3>Sign-in &amp; dashboard</h3>
+    <dl class="reqs">
+      <div><dt>FR-S1</dt><dd><strong>Sign-in</strong> with username + password. Credentials are verified against a hashed store; passwords are never stored in plaintext.</dd></div>
+      <div><dt>FR-S2</dt><dd><strong>Account-status gate</strong> — an active account signs in; a <strong>disabled</strong> account is blocked (HTTP 403) with an access-denied message. Invalid credentials return 401.</dd></div>
+      <div><dt>FR-S3</dt><dd>Sign-in <strong>resolves the customer's loan(s)</strong> and lands on the dashboard: current balance, original principal, term, APR, monthly payment, credit limit, available credit, and the amortization schedule.</dd></div>
+    </dl>
+
+    <h3>Cash advance</h3>
+    <dl class="reqs">
+      <div><dt>FR-S4</dt><dd>A 3-step wizard — <strong>enter amount → review → receipt</strong> — each on its own URL. The confirm action exists only on the review step and is removed once fired (no double-apply).</dd></div>
+      <div><dt>FR-S5</dt><dd><strong>Fee model (fee added on top):</strong> the customer receives the full requested amount; a 10% fee is added to what they owe. <code>draw = requested × 1.10</code> is added to the balance.</dd></div>
+      <div><dt>FR-S6</dt><dd><strong>Validation:</strong> whole dollars only; minimum $25; one cash advance per loan per calendar day; maximum such that the <strong>draw</strong> (requested + 10% fee) does not exceed available credit (<code>credit limit − current balance</code>, where credit limit = original principal). <em>Amended 2026-08-24 per NEG-26; the ceiling previously applied to the requested amount. Whole dollars, the $25 minimum and the daily limit are proposed by EVER-30.</em></dd></div>
+      <div><dt>FR-S7</dt><dd>On confirm, the balance increases by the draw and the amortization schedule is recomputed over the term. A non-mutating <strong>quote</strong> endpoint powers the preview so the review matches what books.</dd></div>
+    </dl>
+
+    <h3>Payments</h3>
+    <dl class="reqs">
+      <div><dt>FR-S8</dt><dd>A payment accrues one period of interest first (<code>interest = balance × monthly rate</code>); the remainder reduces principal. A payment that does not cover accrued interest is rejected.</dd></div>
+      <div><dt>FR-S9</dt><dd>The balance and the remaining schedule are recomputed and reflected in the UI immediately.</dd></div>
+    </dl>
+  </section>
+
+  <section id="admin">
+    <h2 class="sec"><span class="num">7</span>Functional — account &amp; admin</h2>
+    <dl class="reqs">
+      <div><dt>FR-A1</dt><dd><strong>Admin console</strong> (test-data tool) manages accounts, applications, and loans: create / edit / enable / disable / delete.</dd></div>
+      <div><dt>FR-A2</dt><dd>Disabling an account arms the servicing access-denied negative path (FR-S2); enabling restores access.</dd></div>
+      <div><dt>FR-A3</dt><dd><strong>Reset</strong> restores the golden seed state for a clean demo run.</dd></div>
+    </dl>
+    <div class="callout warn"><strong>Security.</strong> The admin console is intentionally unauthenticated for demo convenience and <strong>must never be exposed in a real deployment.</strong></div>
+  </section>
+
+  <section id="money">
+    <h2 class="sec"><span class="num">8</span>Money math (deterministic)</h2>
+    <p>All schedules derive from one amortization engine, so the UI value and the API value are computed identically and reconcile by construction.</p>
+    <ul>
+      <li><strong>Monthly rate</strong> <code>r = APR ÷ 100 ÷ 12</code>. <strong>Payment</strong> <code>= opening × r ÷ (1 − (1 + r)^−n)</code> over <code>n</code> months; the final period retires the exact remaining balance to zero.</li>
+      <li><strong>Cash advance</strong> — <code>fee = requested × 0.10</code>; <code>draw = requested + fee</code>; <code>newBalance = currentBalance + draw</code>; schedule recomputed over the term.</li>
+      <li><strong>Payment</strong> — <code>interest = balance × r</code>; <code>principalPaid = payment − interest</code>; <code>newBalance = balance − principalPaid</code>; schedule recomputed over the remaining term.</li>
+      <li>All figures rounded to cents with half-up rounding to avoid binary-float drift.</li>
+    </ul>
+    <h3>Worked example — the demo cash advance</h3>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Quantity</th><th class="num">Value</th><th>Derivation</th></tr></thead>
+        <tbody>
+          <tr><td>Starting balance (L2001)</td><td class="num">$9,500.00</td><td>seed</td></tr>
+          <tr><td>Requested advance</td><td class="num">$500.00</td><td>input</td></tr>
+          <tr><td>Fee (10%)</td><td class="num">$50.00</td><td>500 × 0.10</td></tr>
+          <tr><td>Cash to customer</td><td class="num">$500.00</td><td>full requested amount</td></tr>
+          <tr><td>Draw added to balance</td><td class="num">$550.00</td><td>500 + 50</td></tr>
+          <tr><td><strong>New balance</strong></td><td class="num">$10,050.00</td><td>9,500 + 550</td></tr>
+          <tr><td>Available credit after</td><td class="num">$1,950.00</td><td>12,000 − 10,050</td></tr>
+          <tr><td><strong>First payment</strong></td><td class="num">$921.34</td><td>amortize(10,050 @ 17.99% / 12mo)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="data">
+    <h2 class="sec"><span class="num">9</span>Data model &amp; identifiers</h2>
+    <p>Human-readable sequential identifiers: <strong>Customers <code>C####</code></strong>, <strong>Loans <code>L####</code></strong>, <strong>Applications <code>A####</code></strong> (seed rows occupy 1001–2001).</p>
+    <ul>
+      <li><strong>accounts</strong> — customer profile + servicing credentials: name, address, phone, email, unique username, hashed password, status (<code>active</code>/<code>disabled</code>), origin (<code>seed</code>/<code>apply</code>).</li>
+      <li><strong>loans</strong> — owning customer, original principal, starting balance, current balance, APR, remaining term. Schedules are <em>derived on read</em>, never stored.</li>
+      <li><strong>applications</strong> — persona/customer link, underwriting inputs, decision + pricing, and a per-stage state history (append-per-stage).</li>
+    </ul>
+  </section>
+
+  <section id="api">
+    <h2 class="sec"><span class="num">10</span>API surface</h2>
+    <p>Every stored fact is reachable at a browser-openable JSON endpoint — the backbone of UI-to-API reconciliation.</p>
+    <div class="tw">
+      <table>
+        <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /api/applications</code> → <code>/submit</code> → <code>/sign</code> → <code>/book</code></td><td>Origination lifecycle</td></tr>
+          <tr><td><code>GET /api/applications/:guid</code></td><td>Full application state (store-as source)</td></tr>
+          <tr><td><code>GET /api/loans/:id</code></td><td>Loan record incl. credit limit &amp; available credit</td></tr>
+          <tr><td><code>GET /api/loans/:id/schedule</code></td><td>Derived amortization schedule (expected result)</td></tr>
+          <tr><td><code>POST /api/loans/:id/cash-advance/quote</code></td><td>Non-mutating advance breakdown + projected schedule</td></tr>
+          <tr><td><code>POST /api/loans/:id/cash-advance</code>, <code>/payment</code></td><td>Servicing mutations</td></tr>
+          <tr><td><code>POST /servicing/register</code>, <code>/servicing/login</code></td><td>Profile creation &amp; sign-in</td></tr>
+          <tr><td><code>GET /api/admin/overview</code>, <code>POST /api/admin/reset</code></td><td>Test-data console</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="nfr">
+    <h2 class="sec"><span class="num">11</span>Non-functional requirements</h2>
+    <dl class="reqs">
+      <div><dt>NFR-01</dt><dd><strong>Single origin.</strong> One server hosts the API and the built SPA, so on-screen values and API reads share an origin — no cross-origin friction for reconciliation.</dd></div>
+      <div><dt>NFR-02</dt><dd><strong>Determinism.</strong> No random values on any demo path; identical inputs yield identical money math and decisions.</dd></div>
+      <div><dt>NFR-03</dt><dd><strong>Agent-automatable UI.</strong> Distinct URL per wizard step (defeats false self-loop detection); mutation controls are removed once fired (defeats double-apply); stable <code>data-testid</code> anchors on every reconciliation value, with a deliberate churn spot found by intent.</dd></div>
+      <div><dt>NFR-04</dt><dd><strong>Security posture (demo).</strong> Passwords hashed, never plaintext; the admin console is unauthenticated and demo-only.</dd></div>
+      <div><dt>NFR-05</dt><dd><strong>Reproducibility.</strong> Ephemeral storage reseeds golden data on boot; an admin reset restores clean state on demand.</dd></div>
+    </dl>
+  </section>
+
+  <section id="testability">
+    <h2 class="sec"><span class="num">12</span>Testability &amp; acceptance criteria</h2>
+    <p>The reconciliation contract: for any servicing mutation, the value rendered in the UI must equal the value at the corresponding read endpoint. These acceptance criteria map one-to-one onto agent-authored test scenarios.</p>
+    <dl class="reqs">
+      <div><dt>AC-01</dt><dd><strong>Decision reconciliation.</strong> Given a persona, when the application is submitted, the on-screen decision, APR, and amount equal the values at <code>GET /api/applications/:guid</code> and match the persona's expected outcome (§3).</dd></div>
+      <div><dt>AC-02</dt><dd><strong>Cash-advance reconciliation (headline).</strong> Given loan L2001 at $9,500, when a $500 advance is confirmed, the receipt's <strong>New balance = $10,050.00</strong> and <strong>First payment = $921.34</strong>, and both equal <code>openingBalance</code> and <code>firstPaymentAmount</code> at <code>GET /api/loans/L2001/schedule</code>. The mutation fires exactly once.</dd></div>
+      <div><dt>AC-03</dt><dd><strong>Advance validation.</strong> An amount with cents, below $25, or whose draw (amount + 10% fee) exceeds available credit, or a second advance on the loan on the same calendar day, is rejected with the documented message; the balance is unchanged.</dd></div>
+      <div><dt>AC-04</dt><dd><strong>Payment reconciliation.</strong> After a payment, the on-screen interest paid, principal paid, and new balance equal the recomputed backend values; a sub-interest payment is rejected.</dd></div>
+      <div><dt>AC-05</dt><dd><strong>Access-status gate.</strong> A disabled account is blocked at sign-in (403); re-enabling restores access.</dd></div>
+      <div><dt>AC-06</dt><dd><strong>Rule-change propagation.</strong> When <code>INCOME_MULTIPLE_CAP</code> changes, Marcus's decision, booked principal, and downstream schedule change consistently across UI and API.</dd></div>
+      <div><dt>AC-07</dt><dd><strong>Accessibility scan gate.</strong> Given the customer-facing page inventory (each apply-wizard step, each decision outcome, portal sign-in, dashboard, cash-advance wizard steps, payment flow, schedule view), when an automated WCAG 2.1 AA scan runs against each state, then zero critical violations are reported; serious/moderate counts are recorded per page for trend comparison across releases.</dd></div>
+      <div><dt>AC-08</dt><dd><strong>Keyboard + assistive-technology path.</strong> Given the apply flow driven by keyboard alone, when an application is completed to a decision, then every step is reachable and operable without a pointer, and the decision outcome is exposed to assistive technology via an accessible name/role — verified on at least the Approve and RFAI branches.</dd></div>
+      <div><dt>AC-09</dt><dd><strong>Chat persona bootstrap.</strong> Given the assistant widget loads, when GET /api/chat/persona resolves, then the widget renders bot name "Remy", the four documented suggestion chips, and the documented placeholder — all sourced from the upstream persona, none hardcoded.</dd></div>
+      <div><dt>AC-10</dt><dd><strong>Chat degradation.</strong> Given the upstream assistant is unreachable, when a turn is sent via POST /api/chat, then /api/chat returns 502 with "Could not reach the assistant." and the widget shows its unavailable state without breaking the page.</dd></div>
+      <div><dt>AC-11</dt><dd><strong>Support-channel auth.</strong> Given an unauthenticated chat, when the caller asks for a balance/profile/application status, the assistant requires phone + PIN before any disclosure. Given a correct phone+PIN (/api/chat/verify → 200), the data is returned and the caller is not re-prompted later in the same conversation. Given a wrong PIN, the refusal does not reveal whether the number is known. Given 3 failed attempts, account access is refused for the session.</dd></div>
+    </dl>
+    <div class="callout"><strong>Why this matters.</strong> AC-02 is the pattern a mature banking QA team lives on — take a servicing action, then validate the generated schedule and balances against the backend. An agentic toolchain that satisfies these criteria proves it can handle real API/DB-backed validation, not just surface clicks.</div>
+  </section>
+
+
+  <section id="negative">
+    <h2 class="sec"><span class="num">12b</span>Negative &amp; boundary acceptance criteria</h2>
+    <p class="dateline">Addendum, 2026-08-24 · 46 criteria</p>
+    <p>Each criterion is testable as written; expected values derive from the §4 constants, §8 rounding rules, and seed loan L2001 (balance $9,500 · limit $12,000 · APR 17.99% · 12 mo ⇒ accrued interest $142.42).</p>
+    <h3 class="subsec">Underwriting</h3>
+    <dl class="reqs">
+      <div><dt>NEG-01</dt><dd>Annual income exactly $24,000 (all else clean, requested ≤ cap) → Not a hard stop → proceeds to tier selection → Approve</dd></div>
+      <div><dt>NEG-02</dt><dd>Annual income $23,999.99 → Decline, reason names income</dd></div>
+      <div><dt>NEG-03</dt><dd>Credit score exactly 580 (DTI ≤ 0.45) → Not a hard stop → tier C @ 24.99%</dd></div>
+      <div><dt>NEG-04</dt><dd>Credit score 579 → Decline, reason names credit score</dd></div>
+      <div><dt>NEG-05</dt><dd>DTI exactly 0.45 (e.g. income $48,000 / debt $1,800) → Not a hard stop → proceeds</dd></div>
+      <div><dt>NEG-06</dt><dd>DTI 0.4501 → Decline, reason names DTI</dd></div>
+      <div><dt>NEG-09</dt><dd>Requested cap + $0.01 → Counter-Offer at ⌊cap⌋</dd></div>
+      <div><dt>NEG-10</dt><dd>Counter-offer amount is floored to the dollar when income × 0.5 is fractional (income $40,001 → $20,000, not $20,000.50) → Countered principal = $20,000</dd></div>
+      <div><dt>NEG-12</dt><dd>Score 720 &amp; DTI 0.36 → Tier A 12.99%</dd></div>
+      <div><dt>NEG-13</dt><dd>Score 720 &amp; DTI 0.3601 → Tier B 17.99% (A fails on DTI)</dd></div>
+      <div><dt>NEG-14</dt><dd>Score 719 &amp; DTI 0.30 → Tier B 17.99%</dd></div>
+      <div><dt>NEG-15</dt><dd>Score 660 &amp; DTI 0.45 → Tier B</dd></div>
+      <div><dt>NEG-16</dt><dd>Score 659 &amp; DTI 0.45 → Tier C 24.99%</dd></div>
+      <div><dt>NEG-18</dt><dd>Negative, zero, or non-numeric income / debt / requested amount → Field-level validation error; no application created; no decision call</dd></div>
+      <div><dt>NEG-19</dt><dd>Requested amount $0 or blank → Rejected at the applicant-info step</dd></div>
+      <div><dt>NEG-20</dt><dd>Attempt to e-sign a Declined or RFAI application (deep link to the sign step) → Refused — only Approve / Counter-Offer are signable (FR-O7)</dd></div>
+      <div><dt>NEG-21</dt><dd>Attempt to book twice (re-POST /book on a booked application) → Second call rejected; exactly one loan exists for the customer</dd></div>
+      <div><dt>NEG-22</dt><dd>RFAI on unverified bank → complete Plaid sandbox link (user_good/pass_good) → resubmit → Decision re-arms and returns the persona's rule-based outcome (Ravi → Approve)</dd></div>
+      <div><dt>NEG-23</dt><dd>Plaid sandbox with bad credentials → Bank remains unverified; decision stays RFAI</dd></div>
+    </dl>
+    <h3 class="subsec">Cash advance</h3>
+    <dl class="reqs">
+      <div><dt>NEG-27</dt><dd>Advance available credit + $1 → Rejected; balance unchanged</dd></div>
+      <div><dt>NEG-28</dt><dd>Advance when available credit is $0 (balance = limit) → Any amount ≥ $25 rejected</dd></div>
+      <div><dt>NEG-29</dt><dd>Advance $0, negative, or non-numeric → Rejected at input; no quote call</dd></div>
+      <div><dt>NEG-30</dt><dd>Amount with cents: advance $25.50 → Rejected; balance unchanged (whole dollars only, so the fee is always a whole number of cents)</dd></div>
+    </dl>
+    <h3 class="subsec">Payment</h3>
+    <dl class="reqs">
+      <div><dt>NEG-34</dt><dd>Payment $142.43 → Accepted; principal reduced by $0.01 → balance $9,499.99</dd></div>
+      <div><dt>NEG-35</dt><dd>Payment $9,642.42 (balance + accrued) → Loan retires: balance $0.00, schedule empty, no further payment accepted</dd></div>
+      <div><dt>NEG-37</dt><dd>Payment $0, negative, or non-numeric → Rejected at input</dd></div>
+      <div><dt>NEG-38</dt><dd>Interest rounding on an odd balance (e.g. $9,499.99 → interest $142.420683… → $142.42) → Half-up to the cent matches API firstPayment.interest. The monthly rate is APR ÷ 100 ÷ 12 carried at full precision, never a truncated decimal (amended 2026-08-26 — see §12c)</dd></div>
+    </dl>
+    <h3 class="subsec">Sign-in</h3>
+    <dl class="reqs">
+      <div><dt>NEG-43</dt><dd>Username with leading/trailing whitespace or different case → Defined behavior (trim / exact-match) asserted either way</dd></div>
+      <div><dt>NEG-44</dt><dd>Account disabled while signed in → Next servicing mutation returns 403</dd></div>
+      <div><dt>NEG-45</dt><dd>Sign-in for an account with no loan → Dashboard renders an empty state, no 500</dd></div>
+    </dl>
+    <h3 class="subsec">Support chat</h3>
+    <dl class="reqs">
+      <div><dt>NEG-46</dt><dd>Empty / whitespace message to /api/chat → 400, no upstream call</dd></div>
+      <div><dt>NEG-47</dt><dd>Upstream slower than 20 s → Request aborted; 502 documented message; page intact</dd></div>
+      <div><dt>NEG-48</dt><dd>/api/chat/verify with missing phone or PIN → 400</dd></div>
+      <div><dt>NEG-49</dt><dd>Unknown phone / wrong PIN / disabled account → All three produce the identical 401 body</dd></div>
+      <div><dt>NEG-50</dt><dd>Shared household phone (C2004/C2005) without customerId → 409 {needs:"customerId"}; with the right id → 200; with an id that does not hold the number → generic 401</dd></div>
+      <div><dt>NEG-51</dt><dd>Third failed PIN in one conversation → Access refused for the session; a fourth correct PIN is not honored</dd></div>
+      <div><dt>NEG-52</dt><dd>PIN never appears in any reply, transcript, or server log → Verified by log inspection after a successful verify</dd></div>
+      <div><dt>NEG-53</dt><dd>Caller verified, then account disabled mid-conversation → Next account-specific request refused</dd></div>
+    </dl>
+    <h3 class="subsec">Accessibility</h3>
+    <dl class="reqs">
+      <div><dt>NEG-54</dt><dd>Validation error on any apply-wizard field → Announced to AT (aria-live / aria-describedby), not color-only</dd></div>
+      <div><dt>NEG-55</dt><dd>Keyboard focus never trapped in the chat widget or modals → Tab / Shift-Tab cycles out</dd></div>
+      <div><dt>NEG-56</dt><dd>Decision outcome page on the Decline branch → Exposed via accessible name/role (AC-08 only names Approve and RFAI)</dd></div>
+    </dl>
+    <h3 class="subsec">Decided 2026-08-24 (formerly open questions)</h3>
+    <dl class="reqs">
+      <div><dt>NEG-11</dt><dd>BR-06 counter-offer floor is unreachable under the published constants (max eligible ≥ $12,000 whenever income clears $24,000) → Asserted by an engine unit test that the branch cannot fire; no UI scenario expected (decision: a)</dd></div>
+      <div><dt>NEG-17</dt><dd>BR-04 'no tier fits' is unreachable under the published constants (tier C spans the full post-hard-stop range) → Asserted by an engine unit test that the branch cannot fire; no UI scenario expected (decision: a)</dd></div>
+      <div><dt>NEG-26</dt><dd>Ceiling applies to the draw (requested × 1.10), not the requested amount — advance of exactly available credit ($2,500 on L2001) → Rejected; balance unchanged. Requested $2,272 is accepted (fee $227.20, draw $2,499.20, balance $11,999.20) and $2,273 is rejected (draw $2,500.30) (decision: rejected — FR-S6 amended)</dd></div>
+      <div><dt>NEG-36</dt><dd>Overpayment — payment greater than balance + accrued interest ($9,642.43 on L2001) → Rejected with the documented message; balance unchanged (decision: reject)</dd></div>
+      <div><dt>NEG-42</dt><dd>Repeated failed sign-ins on the servicing portal → No lockout (demo): after any number of failed attempts, correct credentials still sign in and return the dashboard (decision: no lockout)</dd></div>
+    </dl>
+    <div class="callout"><strong>Amendment to FR-S6 (per NEG-26).</strong> the cash-advance ceiling applies to the draw — requested × 1.10 must not exceed available credit (credit limit − current balance). EVER-30 proposes a $25 minimum.</div>
+  </section>
+
+  <section id="neg38-correction">
+    <h2 class="sec"><span class="num">12c</span>Correction to NEG-38</h2>
+    <p class="dateline">Amended 2026-08-26</p>
+    <p>NEG-38 originally read "$9,499.99 → interest $142.4149 → $142.41". That figure is wrong and the criterion has been corrected to $142.42.</p>
+    <p>The monthly rate is APR ÷ 100 ÷ 12 = 17.99 ÷ 100 ÷ 12 = 0.014991666…, carried at full precision. On a balance of $9,499.99 that gives 9,499.99 × 0.014991666… = $142.420683…, which rounds half-up to $142.42. The engine, the loan endpoint's firstPayment.interest, and the deployed AUT all return $142.42.</p>
+    <p>Probable origin of the error: truncating the monthly rate to six decimals (0.014991) yields $142.414350, which rounds to the $142.41 the criterion claimed. The exact digits "142.4149" do not reproduce under any rounding of the published constants — full precision, six- or seven-decimal truncation, 30/360 or 30/365 daily accrual, or an effective monthly rate — so the stated raw value appears to be a slip on top of the truncation.</p>
+    <p>Rule this establishes, beyond the single number: interest figures in acceptance criteria are stated as the formula applied at full precision and then rounded once, half-up, at the cent. A criterion must never quote a pre-rounded or truncated intermediate rate. The engine computes r = aprPct / 100 / 12 in double precision and rounds only the final cent value, so any criterion that truncates the rate first will disagree with the AUT on some balances — and will be read as a product defect rather than a specification error.</p>
+    <p>No code change accompanies this amendment: the AUT was already correct.</p>
+  </section>
+
+  <footer class="foot">
+    <p>EverDemo Lending — Business Requirements Document v1.0.1 · v1.0.1: AC-03 aligned to the FR-S6 amendment. · Fictional brand for product demonstration only; not a lender and not an offer of credit. · <a href="/">Home</a> · <a href="/apply">Apply</a> · <a href="/portal">Servicing portal</a></p>
+  </footer>
+
+</div>
+</body>
+</html>

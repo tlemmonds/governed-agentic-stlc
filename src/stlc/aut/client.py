@@ -123,5 +123,13 @@ class AutClient:
     def cash_advance(self, loan_id: str, amount: str) -> tuple[int, Any]:
         return self._json("POST", f"/api/loans/{loan_id}/cash-advance", {"amount": float(amount)})
 
+    def age_last_advance(self, loan_id: str, days: int) -> None:
+        """Test-only control (EVER-30): move the loan's last advance back ``days`` days."""
+        status, data = self._json(
+            "POST", f"/api/admin/loans/{loan_id}/last-advance", {"daysAgo": days}
+        )
+        if status != 200:
+            raise AutError(f"moving the last advance back failed: {status} {data}")
+
     def payment(self, loan_id: str, amount: str) -> tuple[int, Any]:
         return self._json("POST", f"/api/loans/{loan_id}/payment", {"amount": float(amount)})

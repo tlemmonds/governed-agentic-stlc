@@ -7,6 +7,7 @@ Rules applied exactly as the BRD states them:
 * Payment ``= P·r / (1 − (1+r)^−n)``; the final period retires the exact remaining balance.
 * Cash advance: ``fee = round(requested × fee_pct)``, ``draw = requested + fee``; the ceiling
   applies to the draw against ``available = limit − balance`` (FR-S6 as amended); min $10.
+  Only where the rules turn them on (EVER-30): whole dollars, and one advance per calendar day.
 * Payment: one period of interest accrues first, the remainder reduces principal; a payment
   that does not cover the interest, or exceeds balance + interest, is rejected.
 """
@@ -172,7 +173,13 @@ class LoanState(BaseModel):
         return amortize(self.current_balance, self.apr, self.term_months)
 
 
-AdvanceRejection = Literal["NON_POSITIVE", "BELOW_MINIMUM", "EXCEEDS_AVAILABLE_CREDIT"]
+AdvanceRejection = Literal[
+    "NON_POSITIVE",
+    "NOT_WHOLE_DOLLARS",
+    "BELOW_MINIMUM",
+    "DAILY_LIMIT",
+    "EXCEEDS_AVAILABLE_CREDIT",
+]
 
 
 class AdvanceOutcome(BaseModel):
@@ -205,9 +212,15 @@ def cash_advance_fee(requested: Decimal | str, rules: Rules | None = None) -> De
 
 
 def cash_advance(
-    loan: LoanState, requested: Decimal | str, rules: Rules | None = None
+    loan: LoanState,
+    requested: Decimal | str,
+    rules: Rules | None = None,
+    advanced_today: bool = False,
 ) -> AdvanceOutcome:
-    """Expected outcome of requesting a cash advance of ``requested`` on ``loan``."""
+    """Expected outcome of requesting a cash advance of ``requested`` on ``loan``.
+
+    ``advanced_today``: the loan already took an advance this calendar day. It matters only
+    where the rules limit advances to one a day."""
     rules = rules or default_rules()
     requested = D(requested)
     fee = cash_advance_fee(requested, rules) if requested > 0 else ZERO
@@ -217,8 +230,12 @@ def cash_advance(
     rejection: AdvanceRejection | None = None
     if requested <= 0:
         rejection = "NON_POSITIVE"
+    elif rules.servicing.WHOLE_DOLLAR_ADVANCES and requested % 1 != 0:
+        rejection = "NOT_WHOLE_DOLLARS"
     elif requested < rules.servicing.MIN_ADVANCE:
         rejection = "BELOW_MINIMUM"
+    elif rules.servicing.ONE_ADVANCE_PER_DAY and advanced_today:
+        rejection = "DAILY_LIMIT"
     elif draw > available:  # FR-S6 as amended by NEG-26: ceiling on the draw
         rejection = "EXCEEDS_AVAILABLE_CREDIT"
 

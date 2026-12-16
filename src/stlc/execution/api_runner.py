@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from stlc.aut.client import AutClient
+from stlc.aut.client import AutClient, AutError
 from stlc.execution.backend import Observation
 from stlc.scenarios import Scenario
 
@@ -23,6 +23,8 @@ from stlc.scenarios import Scenario
 _REJECTIONS = [
     ("minimum cash advance", "BELOW_MINIMUM"),
     ("exceeds your available credit", "EXCEEDS_AVAILABLE_CREDIT"),
+    ("whole dollar", "NOT_WHOLE_DOLLARS"),  # EVER-30
+    ("one cash advance per day", "DAILY_LIMIT"),  # EVER-30
     ("does not cover accrued interest", "SUB_INTEREST"),
     ("exceeds the payoff", "OVERPAYMENT"),
     ("already paid off", "LOAN_RETIRED"),
@@ -100,6 +102,20 @@ def run_underwriting(client: AutClient, s: Scenario) -> tuple[dict[str, str], di
     return values, raw
 
 
+def _prior_advance(client: AutClient, s: Scenario) -> dict[str, Any]:
+    """Take the scenario's first advance, if it has one, and move it back in time (EVER-30).
+    A refused first advance is an execution error, not a result of the advance under test."""
+    if "prior_advance" not in s.inputs:
+        return {}
+    loan_id = s.inputs["loan_id"]
+    status, body = client.cash_advance(loan_id, s.inputs["prior_advance"])
+    if status != 200:
+        raise AutError(f"first advance refused: {status} {body}")
+    if days := int(s.inputs["prior_days_ago"]):
+        client.age_last_advance(loan_id, days)
+    return {"prior": {"status": status, "body": body, "days_ago": days}}
+
+
 def run_servicing(client: AutClient, s: Scenario) -> tuple[dict[str, str], dict[str, Any]]:
     loan_id = s.inputs["loan_id"]
     client.reset_loan(loan_id)
@@ -110,6 +126,7 @@ def run_servicing(client: AutClient, s: Scenario) -> tuple[dict[str, str], dict[
             loan = client.get_loan(loan_id)
             return {"first_interest": _s(loan["firstPayment"]["interest"])}, {"loan": loan}
         if s.kind == "cash_advance":
+            prior = _prior_advance(client, s)
             status, body = client.cash_advance(loan_id, s.inputs["amount"])
             balance = client.get_loan(loan_id)["currentBalance"]
             if status == 200:
@@ -121,12 +138,12 @@ def run_servicing(client: AutClient, s: Scenario) -> tuple[dict[str, str], dict[
                     "new_balance": _s(balance),
                     "available_after": _s(body["availableCreditAfter"]),
                     "first_payment": _s(body["firstPaymentAmount"]),
-                }, {"status": status, "body": body}
+                }, {"status": status, "body": body, **prior}
             return {
                 "status": "rejected",
                 "rejection": _code(body.get("error", ""), _REJECTIONS),
                 "new_balance": _s(balance),
-            }, {"status": status, "body": body}
+            }, {"status": status, "body": body, **prior}
         if s.kind == "payment":
             status, body = client.payment(loan_id, s.inputs["amount"])
             balance = client.get_loan(loan_id)["currentBalance"]

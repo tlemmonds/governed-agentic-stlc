@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from stlc.aut.client import AutClient
+from stlc.config import ServicingRules, default_rules
 from stlc.execution.api_runner import run_local
 from stlc.execution.backend import Observation, missing
 from stlc.execution.hyperexecute_adapter import HyperExecuteRunner
@@ -32,6 +33,7 @@ class LiveBackend:
         concurrency: int = 10,
         ui_action_timeout_ms: int = 15000,
         kane_workers: int = 1,  # local kane-cli runs share one browser (D12)
+        servicing: ServicingRules | None = None,  # the spec version's rules; None: published
     ):
         self.name = f"live:{api_runner}" + ("+kane" if ui else "")
         self.base_url, self.api_runner, self.ui, self.browsers = (
@@ -42,6 +44,7 @@ class LiveBackend:
         )
         self.concurrency, self.ui_action_timeout_ms = concurrency, ui_action_timeout_ms
         self.kane_workers = kane_workers
+        self.servicing = servicing or default_rules().servicing
         self.job_id = ""
 
     def execute(self, scenarios: list[Scenario], run_dir: Path) -> list[Observation]:
@@ -56,7 +59,13 @@ class LiveBackend:
             obs: list[Observation] = []
             exports: dict[str, Path] = {}
             if self.ui and ui:
-                kane = KaneUI(work, self.base_url, workers=self.kane_workers)
+                kane = KaneUI(
+                    work,
+                    self.base_url,
+                    workers=self.kane_workers,
+                    whole_dollars=self.servicing.WHOLE_DOLLAR_ADVANCES,
+                    reset_between_attempts=self.servicing.ONE_ADVANCE_PER_DAY,
+                )
                 stage_vendor(work / "vendor")
                 obs += kane.run(ui, aut)
                 exports = kane.exports

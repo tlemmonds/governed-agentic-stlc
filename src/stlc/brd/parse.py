@@ -17,7 +17,7 @@ from stlc.brd.requirements import (
     family_of,
     stated_amounts,
 )
-from stlc.config import Rules, Scope, default_rules, load_scope
+from stlc.config import Rules, Scope, default_rules, load_scope, rules_for
 
 _DECISIONS = ("Counter-Offer", "Approve", "Decline", "RFAI")
 
@@ -153,4 +153,4 @@ def parse_brd(
 def ingest(spec_version: str = "current", rules: Rules | None = None) -> BrdDocument:
     """Load the cached snapshot for ``spec_version`` (a label or ``current``) and parse it."""
     label = resolve_version(spec_version)
-    return parse_brd(load_snapshot(label), spec_version=label, rules=rules)
+    return parse_brd(load_snapshot(label), spec_version=label, rules=rules or rules_for(label))

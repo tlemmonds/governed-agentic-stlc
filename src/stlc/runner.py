@@ -134,6 +134,7 @@ def _backend(cfg: RunConfig) -> ExecutionBackend:
             raise ValueError("replay mode needs a fixture set")
         return ReplayBackend(cfg.fixture_set, Path(cfg.replay_root))
     from stlc.aut.client import aut_base_url
+    from stlc.config import rules_for
     from stlc.execution.live import LiveBackend
 
     return LiveBackend(
@@ -143,6 +144,7 @@ def _backend(cfg: RunConfig) -> ExecutionBackend:
         browsers=tuple(cfg.browsers),
         concurrency=cfg.concurrency,
         ui_action_timeout_ms=cfg.ui_action_timeout_ms,
+        servicing=rules_for(cfg.spec_version).servicing,
     )
 
 

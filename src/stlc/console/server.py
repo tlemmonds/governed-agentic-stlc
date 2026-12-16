@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 from stlc import test_pr
 from stlc.audit import AuditLog
-from stlc.config import REPO_ROOT
+from stlc.config import REPO_ROOT, SPEC_OVERLAYS, spec_overlay
 from stlc.console.conversations import ConversationStore, NotYours, new_id
 from stlc.console.identity import DemoSso, Identity, IdentityProvider
 from stlc.demo.launch import launch, relaunch
@@ -50,7 +50,9 @@ from stlc.test_changes import TestChangeLog, Unavailable, accepted, safe_story_i
 STATIC = Path(__file__).parent / "static"
 DEMO_DECISIONS = REPO_ROOT / "fixtures" / "decisions" / "demo_decisions.yaml"
 PRESETS = ("none", "demo-red", "flaky")
-SPEC_VERSIONS = ("current", "pre_correction")
+SPEC_VERSIONS = ("current", "pre_correction", "ever-30")
+# Names for versions with their own rules; the others show as they are.
+SPEC_LABELS = {v: spec_overlay(v)["label"] for v in SPEC_OVERLAYS}
 RUN_ID = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 # expected-value fields worth showing for a test case, in display order
 _SHOWN_EXPECTED = (
@@ -277,13 +279,15 @@ class Console:
         return self._known_ids
 
     def _latest_bundle(self) -> tuple[str, dict[str, Any]] | None:
-        """The newest completed run on the current spec: the RTM a story is shown against."""
+        """The newest completed run on the current spec: the RTM a story is shown against.
+        A run on proposed rules (D32) never stands in for it."""
         best = None
         for b in self.runs_root.glob("*/bundle.json"):
             data = _read_json(b)
             run = (data or {}).get("run") or {}
             brd = run.get("brd") or {}
-            if run.get("status") != "complete" or brd.get("spec_version") == "pre_correction":
+            other = ("pre_correction", *SPEC_OVERLAYS)
+            if run.get("status") != "complete" or brd.get("spec_version") in other:
                 continue
             if best is None or b.stat().st_mtime > best[0]:
                 best = (b.stat().st_mtime, run["run_id"], data)
@@ -302,11 +306,13 @@ class Console:
             )
         return self._story_cache[work_item_id]
 
-    def requirement_rows(self, ids: list[str], bundle: dict[str, Any] | None) -> list[dict]:
+    def requirement_rows(
+        self, ids: list[str], bundle: dict[str, Any] | None, spec_version: str = "current"
+    ) -> list[dict]:
         from stlc.brd import ingest
 
         rows = {r["requirement"]: r for r in ((bundle or {}).get("rtm") or {}).get("rows", [])}
-        reqs = ingest("current").requirements
+        reqs = ingest(spec_version).requirements
         out = []
         for rid in ids:
             r = rows.get(rid, {})
@@ -394,7 +400,7 @@ class Console:
         """D27: what the rule change a story states would do to the latest completed run's
         tests. Read-only analysis; None when the story states no rule change."""
         from stlc.change import change_analysis, stated_change
-        from stlc.config import default_rules
+        from stlc.config import rules_for
         from stlc.scenarios import REGISTRY_PATH, Scenario, ScenarioRegistry
 
         stated = stated_change(" ".join([story.description, *story.acceptance_criteria]))
@@ -405,12 +411,13 @@ class Console:
             return {"change": stated, "available": False, "reason": why}
         run_id, bundle = latest
         run = bundle["run"]
+        spec_version = (run.get("brd") or {}).get("spec_version", "current")
         return change_analysis(
             stated,
             run_id,
-            (run.get("brd") or {}).get("spec_version", "current"),
+            spec_version,
             [Scenario.model_validate(s) for s in bundle.get("scenarios") or []],
-            default_rules().with_overrides(run.get("rules_overrides") or {}),
+            rules_for(spec_version).with_overrides(run.get("rules_overrides") or {}),
             ScenarioRegistry(self.registry_path or REGISTRY_PATH),
         )
 
@@ -1053,15 +1060,19 @@ class Console:
 
     def focus(self, run_id: str) -> dict[str, Any]:
         d = self._dir(run_id)
-        story = ((_read_json(d / "run.json") or {}).get("metadata") or {}).get("story")
+        cfg = _read_json(d / "run.json") or {}
+        story = (cfg.get("metadata") or {}).get("story")
         if not story:
             return {"story": None}
+        spec = cfg.get("spec_version")  # proposed rules show their own wording (D32)
         bundle = _read_json(d / "bundle.json")
         ids = set(story.get("requirements", []))
         findings = [f for f in (bundle or {}).get("findings") or [] if ids & set(f["requirements"])]
         return {
             "story": story,
-            "requirements": self.requirement_rows(story.get("requirements", []), bundle),
+            "requirements": self.requirement_rows(
+                story.get("requirements", []), bundle, spec if spec in SPEC_OVERLAYS else "current"
+            ),
             "findings": findings,
             # D29: the test changes a human accepted for this story, shown while it is tested
             "test_changes": accepted(self.test_changes_root, story["id"]),
@@ -1216,6 +1227,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                             "presets": PRESETS,
                             "tracker": tracker.info(),
                             "spec_versions": SPEC_VERSIONS,
+                            "spec_labels": SPEC_LABELS,
                         }
                     )
                 elif parts == ["api", "chats"]:
