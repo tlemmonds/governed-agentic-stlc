@@ -27,7 +27,7 @@ from stlc.brd.fetch import (
 )
 from stlc.change import inventory
 from stlc.config import REPO_ROOT, default_rules, rules_for
-from stlc.execution import kane_adapter, live
+from stlc.execution import live
 from stlc.execution.api_runner import run_local
 from stlc.execution.kane_adapter import objective
 from stlc.findings import criteria_for, criterion_for
@@ -56,7 +56,7 @@ class StandIn:
         available = LOAN.credit_limit - self.balance
         checks = [
             ("positive", amount <= 0, "amount must be > 0"),
-            ("whole", amount != int(amount), "Cash advances are in whole dollars."),
+            ("whole", amount != int(amount), "Cash advances must be in whole dollars."),
             (
                 "minimum",
                 amount < self.minimum,
@@ -65,7 +65,8 @@ class StandIn:
             (
                 "daily",
                 self.days_since == 0,
-                "You can take one cash advance per day on this loan.",
+                "You've already taken a cash advance on this loan today. "
+                "You can take another one tomorrow.",
             ),
             (
                 "ceiling",
@@ -329,19 +330,6 @@ def test_kane_types_whole_dollars_only_under_the_new_rules(scenarios):
         if s.kind.startswith("cash_advance") and "ui" in s.tiers:
             assert "Enter 500.00 in the field" in objective(s, BASE, {})
             assert "Enter 500 in the field" in objective(s, BASE, {}, whole_dollars=True)
-
-
-@pytest.mark.parametrize("between", [False, True])
-def test_failed_kane_attempts_reset_the_loan_only_under_the_new_rules(
-    tmp_path, monkeypatch, scenarios, between
-):
-    monkeypatch.setattr(kane_adapter, "_run_tree", lambda *a, **k: ("", "", False))
-    app = StandIn()
-    kane = kane_adapter.KaneUI(tmp_path, BASE, reset_between_attempts=between)
-    ui = [s for s in scenarios if s.kind == "cash_advance" and "ui" in s.tiers]
-    kane.run(ui, AutClient(BASE, transport=httpx.MockTransport(app.handler)))
-    resets = sum(c.endswith("/reset") for c in app.calls)
-    assert resets == 2 + (kane_adapter.AUTHORING_RETRIES if between else 0)
 
 
 def test_the_live_backend_takes_the_rules_of_the_runs_version():

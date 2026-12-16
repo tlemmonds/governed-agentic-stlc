@@ -344,13 +344,10 @@ class KaneUI:
         workers: int = 1,
         build_name: str = "governed-stlc",
         whole_dollars: bool = False,
-        reset_between_attempts: bool = False,
     ):
         self.workdir, self.base_url = Path(workdir), base_url
         self.timeout_s, self.workers, self.build_name = timeout_s, workers, build_name
         self.whole_dollars = whole_dollars
-        # EVER-30: an attempt that failed after booking its advance uses up the loan's day
-        self.reset_between_attempts = reset_between_attempts
         self.persona_ids = load_catalog().get("ui_persona_ids", {})
         self.login_variables = servicing_login_variables()
         self.exports: dict[str, Path] = {}  # scenario id -> exported test.py
@@ -413,6 +410,10 @@ class KaneUI:
         started = time.time()
         infra: list[str] = []
         for attempt in range(1 + AUTHORING_RETRIES):
+            # Each attempt stands alone. Kane leaves an existing export folder as it is, so a
+            # retry was judged on the first attempt's code; and a servicing flow moves money,
+            # so a retry without a reset would read a balance that includes earlier attempts.
+            shutil.rmtree(sc_dir / "export", ignore_errors=True)
             if attempt and reset:
                 reset()
             stdout, stderr, timed_out = _run_tree(
@@ -539,9 +540,8 @@ class KaneUI:
             out = list(pool.map(self._run_one, apply_flows))
         for s in portal:
             aut.reset_loan(s.inputs["loan_id"])
-            between = partial(aut.reset_loan, s.inputs["loan_id"])
             try:
-                out.append(self._run_one(s, between if self.reset_between_attempts else None))
+                out.append(self._run_one(s, partial(aut.reset_loan, s.inputs["loan_id"])))
             finally:
                 aut.reset_loan(s.inputs["loan_id"])
         return out

@@ -24,7 +24,7 @@ _REJECTIONS = [
     ("minimum cash advance", "BELOW_MINIMUM"),
     ("exceeds your available credit", "EXCEEDS_AVAILABLE_CREDIT"),
     ("whole dollar", "NOT_WHOLE_DOLLARS"),  # EVER-30
-    ("one cash advance per day", "DAILY_LIMIT"),  # EVER-30
+    ("already taken a cash advance", "DAILY_LIMIT"),  # EVER-30
     ("does not cover accrued interest", "SUB_INTEREST"),
     ("exceeds the payoff", "OVERPAYMENT"),
     ("already paid off", "LOAN_RETIRED"),

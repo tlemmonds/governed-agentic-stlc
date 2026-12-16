@@ -64,7 +64,6 @@ class LiveBackend:
                     self.base_url,
                     workers=self.kane_workers,
                     whole_dollars=self.servicing.WHOLE_DOLLAR_ADVANCES,
-                    reset_between_attempts=self.servicing.ONE_ADVANCE_PER_DAY,
                 )
                 stage_vendor(work / "vendor")
                 obs += kane.run(ui, aut)
