@@ -720,6 +720,44 @@ def test_only_a_complete_replayable_authoring_is_replayed(tmp_path, scenarios, m
         assert len(obs.raw["authoring_retries"]) == (0 if replayed else attempts), i
 
 
+def test_a_retry_is_judged_on_its_own_export_from_a_reset_loan(tmp_path, scenarios, monkeypatch):
+    """run-20261216T164420Z-9b78: SC-007's third attempt was good, but GATE judged the first
+    attempt's export (Kane does not replace one), on a loan holding three advances."""
+    from types import SimpleNamespace
+
+    from stlc.execution import kane_adapter
+
+    s = next(x for x in scenarios if x.kind == "cash_advance_double_confirm")
+    bad = "set_var('confirm_button_count', await testmu.vision_query(page, 'Confirm cash advance'))"
+    good = (
+        "set_var('new_balance', read('[data-testid=\"new-balance\"]'))\n"
+        "set_var('confirm_button_count', count('Confirm cash advance'))"
+    )
+    loan = {"balance": 9500, "attempts": 0}
+
+    def reset(loan_id):
+        loan["balance"] = 9500
+
+    def kane(cmd, **k):
+        loan["attempts"] += 1
+        loan["balance"] += 550
+        export = tmp_path / "kane" / s.id / "export"
+        if not export.exists():  # as Kane behaves
+            export.mkdir()
+            (export / "test.py").write_text(bad if loan["attempts"] == 1 else good)
+        stored = {"new_balance": f"${loan['balance']:,}.00", "confirm_button_count": "0"}
+        result = {"status": "passed", "code_export_dir": str(export), "final_state": stored}
+        return "@@RESULT@@" + json.dumps(result), "", False
+
+    monkeypatch.setattr(kane_adapter, "_run_tree", kane)
+    (tmp_path / "vendor").mkdir()
+    ui = kane_adapter.KaneUI(tmp_path, BASE)
+    (obs,) = ui.run([s], SimpleNamespace(reset_loan=reset))
+    assert obs.status == "ok" and loan["attempts"] == 2
+    assert obs.values["new_balance"] == "$10,050.00"
+    assert ui.exports[s.id].read_text() == good
+
+
 def test_a_misread_non_anchor_field_is_dropped_not_replayed(tmp_path, scenarios, monkeypatch):
     from stlc.execution import kane_adapter
 

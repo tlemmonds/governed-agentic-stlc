@@ -19,7 +19,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -350,9 +352,9 @@ class KaneUI:
         values = {name: {"value": value} for name, value in self.login_variables.items()}
         path.write_text(json.dumps(values, indent=2), encoding="utf-8")
 
-    def _run_one(self, s: Scenario) -> Observation:
+    def _run_one(self, s: Scenario, reset: Callable[[], None] | None = None) -> Observation:
         try:
-            return self._author(s)
+            return self._author(s, reset)
         except Exception as exc:  # noqa: BLE001 - one broken flow is evidence, not a crash
             return Observation(
                 scenario_id=s.id,
@@ -380,7 +382,7 @@ class KaneUI:
     def max_steps_for(self, s: Scenario) -> int:
         return MAX_STEPS * self._passes(s)
 
-    def _author(self, s: Scenario) -> Observation:
+    def _author(self, s: Scenario, reset: Callable[[], None] | None = None) -> Observation:
         sc_dir = self.workdir / "kane" / s.id
         sc_dir.mkdir(parents=True, exist_ok=True)
         timeout_s = self.timeout_for(s)
@@ -398,7 +400,13 @@ class KaneUI:
         (sc_dir / "args.json").write_text(json.dumps(args, indent=2), encoding="utf-8")
         started = time.time()
         infra: list[str] = []
-        for _ in range(1 + AUTHORING_RETRIES):
+        for attempt in range(1 + AUTHORING_RETRIES):
+            # Each attempt stands alone. Kane leaves an existing export folder as it is, so a
+            # retry was judged on the first attempt's code; and a servicing flow moves money,
+            # so a retry without a reset would read a balance that includes earlier attempts.
+            shutil.rmtree(sc_dir / "export", ignore_errors=True)
+            if attempt and reset:
+                reset()
             stdout, stderr, timed_out = _run_tree(
                 [sys.executable, "-c", _DRIVER, str(sc_dir / "args.json")],
                 cwd=self.workdir / "vendor",
@@ -524,7 +532,7 @@ class KaneUI:
         for s in portal:
             aut.reset_loan(s.inputs["loan_id"])
             try:
-                out.append(self._run_one(s))
+                out.append(self._run_one(s, partial(aut.reset_loan, s.inputs["loan_id"])))
             finally:
                 aut.reset_loan(s.inputs["loan_id"])
         return out
