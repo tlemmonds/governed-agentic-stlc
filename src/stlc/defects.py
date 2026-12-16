@@ -1,8 +1,8 @@
 """Open defects in the Understand phase (D24): where known defects will block testability.
 
-Deterministic, no LLM. A run takes one snapshot of the open defects (Azure DevOps Bugs, or the
-replay fixture's recorded snapshot), maps each to BRD requirements, and works out where they
-block testing:
+Deterministic, no LLM. A run takes one snapshot of the open defects (the issue tracker's
+open Bugs, or the replay fixture's recorded snapshot), maps each to BRD requirements,
+and works out where they block testing:
 
 * A defect on requirement X is a **known defect**: a test of X is expected to fail, which is a
   valid result, not a testability blocker.
@@ -30,9 +30,16 @@ from stlc.config import config_dir
 
 DEFAULT_BLOCKER_MAX_SEVERITY = 2  # 1 - Critical, 2 - High
 
+DefectId = int | str  # 11 (Azure DevOps) or EVER-11 (Jira)
+
+
+def defect_ref(id_: DefectId) -> str:
+    """How a defect is written for people: ``#11``, or the Jira key as it is."""
+    return f"#{id_}" if isinstance(id_, int) else id_
+
 
 class OpenDefect(BaseModel):
-    id: int
+    id: DefectId
     title: str
     state: str
     severity: str | None = None  # as the tracker states it, e.g. "2 - High"
@@ -50,7 +57,7 @@ class OpenDefect(BaseModel):
 
 class DefectSnapshot(BaseModel):
     status: Literal["checked", "not_checked"]
-    source: str  # "azure-devops", "replay fixture", ...
+    source: str  # "jira", "azure-devops", "replay fixture", ...
     reason: str | None = None  # why it was not checked
     taken_at: str | None = None
     open_states: list[str] = Field(default_factory=list)
@@ -121,7 +128,7 @@ def load_paths(path: Path | None = None) -> list[TestabilityPath]:
 
 
 class DefectImpact(BaseModel):
-    defect: int
+    defect: DefectId
     blocker: bool  # severity at or above the blocker threshold (unknown severity counts)
     requirements: list[str]  # the in-scope requirements it is a known defect on
     paths: list[str]  # testability paths it sits on (blocked if ``blocker``)
@@ -135,16 +142,16 @@ class DefectAnalysis(BaseModel):
     blocker_max_severity: int = DEFAULT_BLOCKER_MAX_SEVERITY
     open: int = 0
     impacts: list[DefectImpact] = Field(default_factory=list)
-    blocked_paths: dict[str, list[int]] = Field(default_factory=dict)  # path -> defect ids
+    blocked_paths: dict[str, list[DefectId]] = Field(default_factory=dict)  # path -> defect ids
     path_labels: dict[str, str] = Field(default_factory=dict)
     path_routes: dict[str, dict[str, list[str]]] = Field(default_factory=dict)  # tiers/kinds
-    known: dict[str, list[int]] = Field(default_factory=dict)  # requirement -> defect ids
-    unmapped: list[int] = Field(default_factory=list)
-    unmapped_blockers: list[int] = Field(default_factory=list)
+    known: dict[str, list[DefectId]] = Field(default_factory=dict)  # requirement -> defect ids
+    unmapped: list[DefectId] = Field(default_factory=list)
+    unmapped_blockers: list[DefectId] = Field(default_factory=list)
 
-    def tier_blocked_by(self, kind: str, tier: str) -> list[int]:
+    def tier_blocked_by(self, kind: str, tier: str) -> list[DefectId]:
         """Defects blocking scenarios of ``kind`` on ``tier``."""
-        out: set[int] = set()
+        out: set[DefectId] = set()
         for pid, ids in self.blocked_paths.items():
             r = self.path_routes.get(pid, {})
             if tier in r.get("tiers", []) and (
@@ -153,7 +160,7 @@ class DefectAnalysis(BaseModel):
                 out |= set(ids)
         return sorted(out)
 
-    def known_on(self, requirements: list[str] | tuple[str, ...]) -> list[int]:
+    def known_on(self, requirements: list[str] | tuple[str, ...]) -> list[DefectId]:
         return sorted({d for r in requirements for d in self.known.get(r, [])})
 
 

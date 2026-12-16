@@ -148,6 +148,13 @@ demo_app = typer.Typer(no_args_is_help=True, help="Demo controller (AUT bug pres
 app.add_typer(demo_app, name="demo")
 
 
+def _unquote(value: str) -> str:
+    """``"Pat Example"`` -> ``Pat Example``: one matching pair of quotes is .env syntax."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
 def _load_dotenv() -> None:
     """Read .env (gitignored) into the environment without overriding what is already set."""
     import os
@@ -162,7 +169,7 @@ def _load_dotenv() -> None:
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             if v.strip():
-                os.environ.setdefault(k.strip(), v.strip())
+                os.environ.setdefault(k.strip(), _unquote(v.strip()))
 
 
 @demo_app.command("run")
@@ -314,9 +321,13 @@ def demo_seed_defects() -> None:
     import os
 
     from stlc.demo.seed_defects import seed
+    from stlc.stories import tracker
     from stlc.stories.ado import AdoStories, StoryError
 
     _load_dotenv()
+    if tracker.kind() != "ado":
+        console.print("[red]seed-defects only writes to Azure DevOps (TRACKER=ado)[/]")
+        raise typer.Exit(2)
     try:
         for line in seed(AdoStories.from_env(), os.environ.get("ADO_ORG_URL", "")):
             console.print(escape(line))

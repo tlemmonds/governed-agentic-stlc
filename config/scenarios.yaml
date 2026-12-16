@@ -26,6 +26,12 @@ ui_persona_ids:
   C1004: leo-decline-credit
   C1005: ravi-rfai-bank
 
+# Servicing sign-in for the customer who holds loan L2001 (D26). Synthetic: the AUT's own seeded
+# demo login, not a credential. The portal form is empty since 2026-12-10, so Kane types it.
+ui_servicing_login:
+  username: nina.castellano
+  password: "Demo1234!"
+
 servicing:
   - {kind: cash_advance, amount: "500.00", tiers: [api, ui], covers: [AC-02, FR-S5, FR-S7],
      title: "AC-02 headline advance $500 on L2001"}

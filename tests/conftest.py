@@ -22,6 +22,12 @@ def _isolated_environ():
 
 
 @pytest.fixture(autouse=True)
+def _ado_tracker(_isolated_environ, monkeypatch):
+    """Tests written before D25 use Azure DevOps stories; Jira tests set TRACKER themselves."""
+    monkeypatch.setenv("TRACKER", "ado")
+
+
+@pytest.fixture(autouse=True)
 def _no_network(request, monkeypatch):
     if request.node.get_closest_marker("live"):
         return

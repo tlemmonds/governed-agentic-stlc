@@ -300,7 +300,7 @@ def test_the_agent_says_what_it_is_doing(tmp_path):
     con = _console(tmp_path, client)
     con.chat(None, "show me story 169", seen.append)
     assert seen[0] == "Thinking"
-    assert "Searching Azure DevOps for work item 169" in seen
+    assert "Searching Azure DevOps for 169" in seen
     assert seen[-1] == "Putting the answer together"
     assert tool_status("get_test_manager_cases", {"ids": ["TC-1"], "query": None}) == (
         "Searching TestMu Test Manager for TC-1"

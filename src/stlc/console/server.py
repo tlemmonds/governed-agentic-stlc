@@ -40,14 +40,8 @@ from stlc.demo.launch import launch, relaunch
 from stlc.hitl import DECISIONS_PATH, WebHumanGate, validate_answer
 from stlc.redact import redact_text
 from stlc.runner import RUNS_ROOT, RunConfig, new_run_id
-from stlc.stories.ado import (
-    AdoStories,
-    Story,
-    StoryError,
-    StoryNotConfigured,
-    StoryNotFound,
-    parse_request,
-)
+from stlc.stories import tracker
+from stlc.stories.ado import Story, StoryError, StoryNotConfigured, StoryNotFound
 from stlc.stories.links import apply_links, load_links
 from stlc.stories.testmanager import TestManager, TestManagerError, tc_ids
 
@@ -113,14 +107,15 @@ class Console:
         registry_path: Path | None = None,
         replay_decisions: Path = DEMO_DECISIONS,
         live_decisions: Path = DECISIONS_PATH,
-        stories: Any = None,  # an AdoStories-like source; from .env on first use
+        stories: Any = None,  # a tracker's story source (D25); from .env on first use
         llm_client: Any = None,  # Anthropic client for the intake agent (tests: a fake)
         agent_enabled: bool | None = None,  # default: on when a key is configured
-        story_links: dict[int, dict] | None = None,  # default: config/story_links.yaml
+        story_links: dict[int | str, dict] | None = None,  # default: config/story_links.yaml
         identity: IdentityProvider | None = None,  # default: demo SSO from .env
         test_manager: Any = None,  # a TestManager-like source; from .env on first use
-        defects: Any = None,  # a DefectSource (D24); Azure DevOps Bugs from .env on first use
+        defects: Any = None,  # a DefectSource (D24); the tracker's bugs, from .env on first use
     ):
+        tracker.kind()  # a misspelt TRACKER stops the console here, not mid-demo
         self.runs_root = Path(runs_root)
         self.allow_live = allow_live
         self.wait_timeout_s = wait_timeout_s
@@ -130,7 +125,7 @@ class Console:
         self.handles: dict[str, Handle] = {}
         self._lock = threading.Lock()
         self._stories = stories
-        self._story_cache: dict[int, Story] = {}
+        self._story_cache: dict[int | str, Story] = {}
         self._known_ids: set[str] | None = None
         self.llm_client = llm_client
         self.story_links = story_links
@@ -286,10 +281,11 @@ class Console:
                 best = (b.stat().st_mtime, run["run_id"], data)
         return (best[1], best[2]) if best else None
 
-    def story(self, work_item_id: int) -> Story:
+    def story(self, work_item_id: int | str) -> Story:
+        work_item_id = tracker.story_ref(work_item_id)
         if work_item_id not in self._story_cache:
             if self._stories is None:
-                self._stories = AdoStories.from_env()
+                self._stories = tracker.stories()
             story = self._stories.get(work_item_id, self._brd_ids())
             self._story_cache[work_item_id] = apply_links(
                 story,
@@ -325,12 +321,12 @@ class Console:
 
     def ask(self, text: str, progress: Any = None) -> dict[str, Any]:
         (progress or _quiet)("Reading your request")
-        wid = parse_request(text)
+        wid = tracker.parse_request(text)
         if wid is None:
             return {
                 "kind": "help",
-                "message": "I can pull a user story from Azure DevOps and test it. Try "
-                "'I would like to test user story 169', 'story #169' or just '169'.",
+                "message": f"I can pull a user story from {tracker.label()} and test it. Try "
+                f"'I would like to test {tracker.example()}' or just '{tracker.example()}'.",
             }
         return {"kind": "story", **self.ask_story(wid, progress=progress)}
 
@@ -340,10 +336,10 @@ class Console:
         latest = self._latest_bundle()
         return latest[1] if latest else None
 
-    def ask_story(self, work_item_id: int, progress: Any = None) -> dict[str, Any]:
+    def ask_story(self, work_item_id: int | str, progress: Any = None) -> dict[str, Any]:
         """Story + linked requirement rows (raises ConsoleError for the HTTP layer)."""
         say = progress or _quiet
-        say(f"Searching Azure DevOps for work item {work_item_id}")
+        say(f"Searching {tracker.label()} for {work_item_id}")
         try:
             story = self.story(work_item_id)
         except StoryNotConfigured as exc:
@@ -356,7 +352,7 @@ class Console:
         latest = self._latest_bundle()
         say("Finding this repo's test cases for each criterion")
         cases = self.test_cases(story, latest)
-        say("Checking Azure DevOps for open defects on these requirements")
+        say(f"Checking {tracker.label()} for open defects on these requirements")
         defects = self.open_defects(story.requirements) if story.requirements else None
         tc = tc_ids(" ".join([story.description, *story.acceptance_criteria]))
         if tc:
@@ -366,9 +362,11 @@ class Console:
                 + ("…" if len(tc) > 3 else "")
             )
         return {
+            "tracker": tracker.info(),
             "story": story.model_dump(),
             "requirements": self.requirement_rows(story.requirements, latest and latest[1]),
             "test_cases": cases,
+            "change": self.change(story, latest),
             "test_manager": self.test_manager_cases(tc),
             "open_defects": defects,
             "latest_run": latest[0] if latest else None,
@@ -376,16 +374,33 @@ class Console:
             "latest_run_aut_bug_preset": self._preset(latest[0] if latest else None),
         }
 
+    def change(self, story: Story, latest: tuple[str, dict] | None) -> dict[str, Any] | None:
+        """D27: what the rule change a story states would do to the latest completed run's
+        tests. Read-only analysis; None when the story states no rule change."""
+        from stlc.change import change_analysis, stated_change
+        from stlc.config import default_rules
+        from stlc.scenarios import REGISTRY_PATH, Scenario, ScenarioRegistry
+
+        stated = stated_change(" ".join([story.description, *story.acceptance_criteria]))
+        if not stated:
+            return None
+        if not latest:
+            why = "No completed run yet, so there are no tests to compare with."
+            return {"change": stated, "available": False, "reason": why}
+        run_id, bundle = latest
+        run = bundle["run"]
+        return change_analysis(
+            stated,
+            run_id,
+            (run.get("brd") or {}).get("spec_version", "current"),
+            [Scenario.model_validate(s) for s in bundle.get("scenarios") or []],
+            default_rules().with_overrides(run.get("rules_overrides") or {}),
+            ScenarioRegistry(self.registry_path or REGISTRY_PATH),
+        )
+
     def _defect_source(self) -> Any:
         if self._defects is None:
-            from stlc.defects import UncheckedSource
-            from stlc.stories.ado_defects import AdoDefectSource
-
-            try:
-                ado = self._stories if self._stories is not None else AdoStories.from_env()
-                self._defects = AdoDefectSource(ado, self.story_links)
-            except StoryNotConfigured as exc:
-                self._defects = UncheckedSource("azure-devops", str(exc))
+            self._defects = tracker.defects(self._stories, self.story_links)
         return self._defects
 
     def open_defects(self, requirements: list[str] | None = None) -> dict[str, Any]:
@@ -407,7 +422,7 @@ class Console:
             except Exception as exc:  # noqa: BLE001 - the story still shows, "not checked"
                 from stlc.defects import not_checked
 
-                snap = not_checked("azure-devops", f"defect lookup failed: {type(exc).__name__}")
+                snap = not_checked(tracker.source(), f"defect lookup failed: {type(exc).__name__}")
             cfg = load_gating()["dimensions"].get("open_defects") or {}
             an = analyse(
                 snap,
@@ -597,12 +612,13 @@ class Console:
         story_id = args.get("story_id")
         title = None
         if story_id is not None:
-            title = self.story(int(story_id)).title
+            story = self.story(story_id)
+            story_id, title = story.id, story.title
         return {
             "bugs": bugs,
             "spec_version": spec,
             "mode": mode,
-            "story_id": int(story_id) if story_id is not None else None,
+            "story_id": story_id,
             "story_title": title,
             "reason": str(args.get("reason", ""))[:500],
         }
@@ -748,7 +764,7 @@ class Console:
         bugs: str,
         mode: str,
         spec_version: str,
-        story_id: int | None = None,
+        story_id: int | str | None = None,
         proposal: dict[str, Any] | None = None,
     ) -> str:
         who = self.signed_in()
@@ -772,12 +788,13 @@ class Console:
             }
         if story_id is not None:
             try:
-                st = self.story(int(story_id))
+                st = self.story(story_id)
             except StoryError as exc:
                 raise ConsoleError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
             # presenter-only focus: the governed run itself covers the whole approved set
             metadata["story"] = {
-                "source": "azure-devops",
+                "source": tracker.source(),
+                "tracker": tracker.label(),
                 "id": st.id,
                 "type": st.type,
                 "title": st.title,
@@ -876,6 +893,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                             "user": u.public() if (u := console.identity.current()) else None,
                             "allow_live": console.allow_live,
                             "presets": PRESETS,
+                            "tracker": tracker.info(),
                             "spec_versions": SPEC_VERSIONS,
                         }
                     )
@@ -965,7 +983,7 @@ def make_handler(console: Console) -> type[BaseHTTPRequestHandler]:
                         str(body.get("bugs", "none")),
                         str(body.get("mode", "replay")),
                         str(body.get("spec_version", "current")),
-                        int(story) if story is not None else None,
+                        str(story)[:40] if story is not None else None,
                         proposal=body.get("proposal")
                         if isinstance(body.get("proposal"), dict)
                         else None,

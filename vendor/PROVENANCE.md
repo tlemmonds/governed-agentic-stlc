@@ -37,6 +37,7 @@ adapter turns the switch on. Decision D3: no credential on a command line or in 
 |---|---|---|---|
 | `0001-kane-stored-auth.patch` | `ci/kane_replay.py`, `ci/kane_record.py` | `KANE_AUTH_MODE=stored` | kane-cli uses its stored login and a local browser: no `--username`/`--access-key`, no `--ws-endpoint` (whose caps JSON embedded `accessKey`). Skips the Automate session lookup that needs basic auth. |
 | `0002-hyperexecute-env-auth.patch` | `ci/agent.py` (`run_hyperexecute`) | `HE_AUTH_MODE=env` | The HyperExecute CLI reads `LT_USERNAME`/`LT_ACCESS_KEY` from the environment (verified 2026-10-02), so `--user`/`--key` are dropped. |
+| `0003-kane-record-max-steps.patch` | `ci/kane_record.py` | `KANE_RECORD_MAX_STEPS=<n>` | Kane's step budget when recording, set per flow by the adapter. Unset, it stays upstream's 30, which cut SC-005 off in three attempts out of three (D26). |
 
 Not used from the base repo's Stage 5: `tests/playwright/native/run_with_junit.py` hard-codes
 Chrome and cannot read Kane's stored values, so `src/stlc/execution/ui_harness.py` runs each

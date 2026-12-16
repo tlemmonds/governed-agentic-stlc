@@ -1,12 +1,12 @@
 """Specialist: the console's intake agent ("What would you like to test today?").
 
 A conversational front door to the governed pipeline, not an orchestrator (D18). Claude gets
-read-only tools (Azure DevOps stories, BRD requirements, run results) and exactly one action,
+read-only tools (issue-tracker stories, BRD requirements, run results) and exactly one action,
 ``propose_run``, which only returns a proposal: a named human clicks Start in the console.
 There is no tool to start runs, answer a checkpoint, sign or override a verdict, change rules
 or scope, or touch AUT bug flags; the LangGraph hub stays the only router.
 
-Tool results carry data from outside (story text written in Azure DevOps), so the system
+Tool results carry data from outside (story text written in the tracker), so the system
 prompt tells the model to treat them as data, never instructions; the propose-only boundary is
 enforced here in code, not by the prompt.
 """
@@ -20,6 +20,7 @@ from typing import Any
 from stlc.audit import AuditLog, sha256_json
 from stlc.llm_gateway import LLMError, LLMSettings, call_llm_messages
 from stlc.redact import redact_text
+from stlc.stories import tracker
 
 TASK = "intake_chat"
 MAX_TOOL_ROUNDS = 8
@@ -27,7 +28,8 @@ MAX_RESULT_CHARS = 20_000
 
 SYSTEM = """You are GATE, the intake agent for a governed software-test pipeline that \
 tests EverDemo Lending, a fictional consumer lender. You help a test lead decide what to test: you \
-look up user stories in Azure DevOps, the BRD requirements they map to, and the results of \
+look up user stories in the team's issue tracker (Jira or Azure DevOps, as the tool \
+results name it), the BRD requirements they map to, and the results of \
 earlier runs, and you can propose a governed run.
 
 How the pipeline works, so you can explain it: expected values come from a deterministic, \
@@ -52,7 +54,7 @@ team's own manual and Kane-authored test cases, kept in Test Manager; look them 
 get_test_manager_cases. They are not the pipeline's scenarios (SC-###) and never decide a \
 verdict: report them as what the team has in Test Manager, with their status.
 
-Open defects are Azure DevOps Bugs; read them with get_open_defects. GATE maps each to BRD \
+Open defects are the tracker's open Bugs; read them with get_open_defects. GATE maps each to BRD \
 requirements by rule (IDs in the bug, or its linked story) and works out what it blocks: a \
 blocker-severity bug on a testability path (for example servicing sign-in) cuts off a test \
 tier; a bug on a requirement is a known defect its tests are expected to hit; a bug that maps \
@@ -65,7 +67,7 @@ finding, name the run and its preset, and never present a defect from a demo pre
 state of the real product.
 
 Be brief and concrete. Use plain sentences and short lists; cite requirement IDs, story \
-numbers and run IDs exactly as the tools give them."""
+keys and run IDs exactly as the tools give them."""
 
 PRESET_HELP = (
     "AUT bug preset for the run. 'none' is the clean baseline; 'demo-red' and 'flaky' enable "
@@ -90,12 +92,18 @@ def _tool(name: str, description: str, props: dict[str, Any], required: list[str
 TOOLS: list[dict[str, Any]] = [
     _tool(
         "get_user_story",
-        "Fetch one Azure DevOps work item (user story, bug, feature) by number: title, state, "
+        "Fetch one issue (user story, bug, feature) from the issue tracker: title, state, "
         "description, acceptance criteria, tags, the BRD requirement IDs each criterion links to "
         "(from the story or config/story_links.yaml), each requirement's status, and the repo's "
         "existing test cases (scenarios) per criterion with their latest result and that run's "
         "bug preset. The console shows all of this to the user as a card.",
-        {"work_item_id": {"type": "integer", "description": "Work item number, e.g. 169."}},
+        {
+            "work_item_id": {
+                "type": "string",
+                "description": "The issue as the user wrote it: a Jira key such as EVER-12, "
+                "or just its number.",
+            }
+        },
         ["work_item_id"],
     ),
     _tool(
@@ -141,7 +149,7 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "get_open_defects",
-        "Read the open Azure DevOps Bugs and their computed testability impact: severity, "
+        "Read the issue tracker's open Bugs and their computed testability impact: severity, "
         "the BRD requirements each maps to (and how), whether it blocks a testability path "
         "(which tier and flow), the requirements it is a known defect on, and whether it is "
         "unmapped. Pass requirement IDs to see only the bugs on them (unmapped bugs are always "
@@ -191,8 +199,8 @@ TOOLS: list[dict[str, Any]] = [
                 "Kane and HyperExecute against the AUT.",
             },
             "story_id": {
-                "type": ["integer", "null"],
-                "description": "Azure DevOps work item this run is for, or null.",
+                "type": ["string", "null"],
+                "description": "The issue this run is for, e.g. EVER-12, or null.",
             },
             "reason": {"type": "string", "description": "One line: why this run."},
         },
@@ -210,7 +218,7 @@ def _few(items: list, n: int = 3) -> str:
 def tool_status(name: str, args: dict[str, Any]) -> str:
     """What the user sees while a tool runs (the console's live status line)."""
     if name == "get_user_story":
-        return f"Searching Azure DevOps for work item {args.get('work_item_id')}"
+        return f"Searching {tracker.label()} for {args.get('work_item_id')}"
     if name == "get_requirements":
         return f"Reading BRD requirements {_few(args.get('ids') or [])}"
     if name == "search_requirements":
@@ -220,7 +228,7 @@ def tool_status(name: str, args: dict[str, Any]) -> str:
         return f"Searching TestMu Test Manager for {what}"
     if name == "get_open_defects":
         reqs = _few(args.get("requirements") or [])
-        return "Checking Azure DevOps for open defects" + (f" on {reqs}" if reqs else "")
+        return f"Checking {tracker.label()} for open defects" + (f" on {reqs}" if reqs else "")
     if name == "list_runs":
         return "Looking through recent runs"
     if name == "get_run_summary":
@@ -269,10 +277,15 @@ class IntakeAgent:
     def _execute(self, name: str, args: dict[str, Any], cards: list[dict]) -> Any:
         ctx = self.ctx
         if name == "get_user_story":
-            res = ctx.ask_story(int(args["work_item_id"]), progress=self.progress)
+            res = ctx.ask_story(args["work_item_id"], progress=self.progress)
             cards.append({"type": "story", **res})
             if isinstance(res.get("story"), dict):  # the display layout only repeats the text
                 res = {**res, "story": {k: v for k, v in res["story"].items() if k != "layout"}}
+            if isinstance(res.get("change"), dict):  # the card lists every case; counts suffice
+                long = ("unchanged", "retired", "new")
+                brief = {k: v for k, v in res["change"].items() if k not in long}
+                brief |= {f"{k}_count": len(res["change"][k]) for k in long if k in res["change"]}
+                res = {"change": brief, **{k: v for k, v in res.items() if k != "change"}}
             return res
         if name == "get_requirements":
             ids = [str(i).upper().strip() for i in args.get("ids", [])][:30]

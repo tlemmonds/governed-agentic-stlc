@@ -1,15 +1,37 @@
-# Story -> BRD requirement links, for Azure DevOps stories that do not name BRD IDs themselves.
+# Story -> BRD requirement links, for stories that do not name BRD IDs themselves.
 # Owner-maintained, like rules.yaml. Links only: test cases are never defined here; the console
 # shows the repo's existing scenarios that cover the linked requirements.
 #
-# Key: the work item number. `criteria`: 1-based acceptance-criterion number (the order Azure
-# DevOps returns them) -> the BRD IDs that criterion implements. When a story's own text names
+# Key: the Jira key (EVER-12), or the Azure DevOps work item number (169).
+# `criteria`: 1-based acceptance-criterion number (the order the tracker returns them) -> the BRD IDs that criterion implements. When a story's own text names
 # BRD IDs, those are used too; this file adds to them.
 stories:
-  169:
+  EVER-4:  # was Azure DevOps 169: same four criteria, same order
     source: "Proposed 2026-10-05 from the story's acceptance criteria; owner to confirm."
     criteria:
       1: [AC-03, FR-S6]                            # Minimum: below $10 rejected
       2: [AC-03, FR-S6, NEG-26, NEG-27, NEG-28]    # Ceiling (open conflict: advance vs draw)
       3: [AC-02, FR-S5, FR-S7]                     # Valid draw: amount + 10% fee; reconcile
       4: [FR-S4]                                   # Idempotent: confirm applies once
+  EVER-2:
+    source: "Drafted from the acceptance criteria; confirmed by the owner 2026-12-15."
+    requirements: [AC-01]                                         # on-screen decision matches the API
+    criteria:
+      1: [BR-07, NEG-01, NEG-03, NEG-05, NEG-12, NEG-15, NEG-16]  # Approve; pass side of each limit; tiers
+      2: [BR-05, NEG-09, NEG-10, FR-O9]                           # Counter-Offer; books countered amount
+      3: [BR-03, NEG-02, NEG-04, NEG-06]                          # Decline on any hard stop
+      4: [BR-01, BR-02]                                           # RFAI: missing input, bank not verified
+      5: [NFR-02]                                                 # Deterministic
+  EVER-6:
+    source: "Drafted from the acceptance criteria; confirmed by the owner 2026-12-15."
+    criteria:
+      1: [FR-S1, FR-S3]                                           # Valid sign-in, dashboard figures
+      2: [FR-S1, FR-S2]                                           # Wrong password: 401
+      3: [FR-S2]                                                  # Unknown user: 401
+      4: [FR-S2, AC-05, FR-A2]                                    # Disable blocks, re-enable restores
+  EVER-14:
+    source: "Drafted from the acceptance criteria; confirmed by the owner 2026-12-15."
+    criteria:
+      1: [FR-S8, AC-04]                                           # Below accrued interest: rejected
+      2: [FR-S8]                                                  # Exactly accrued interest
+      3: [FR-S8, FR-S9, AC-04, NEG-34]                            # Above: principal falls, reconciles

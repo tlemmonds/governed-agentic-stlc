@@ -26,6 +26,7 @@ from stlc.agents import design as design_agent
 from stlc.audit import AuditLog, sha256_json
 from stlc.brd import check_rules_against_brd, ingest
 from stlc.brd.requirements import BrdDocument
+from stlc.change import inventory
 from stlc.config import Rules, default_rules, load_scope
 from stlc.coverage.engine import CoverageEngine
 from stlc.coverage.model import ParameterModel, load_model
@@ -436,6 +437,12 @@ def plan_readiness(state: PipelineState, deps: Deps) -> dict:
     return {"readiness_plan": result}
 
 
+def _inventory(state: PipelineState, deps: Deps) -> dict:
+    cases = [(p.case, p.covers, p.origin) for p in state.proposed]
+    preview = build_scenarios(cases, _brd(state), _rules(state), deps.registry.scratch())
+    return inventory(preview, deps.registry)
+
+
 def _write(path: Path, text: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -477,6 +484,9 @@ def hitl_2a(state: PipelineState, deps: Deps) -> dict:
         "coverage": state.coverage,
         "readiness": ready.model_dump(mode="json") if ready else None,
         "returned": returned,
+        # D27: which tests exist already. After a return the registry holds this set's new IDs,
+        # so "new" could no longer be told apart and is not claimed.
+        "inventory": None if returned else _inventory(state, deps),
     }
     ans = ReviewAnswer.model_validate(interrupt(payload))
     hitl_dir = deps.run_dir / "hitl"

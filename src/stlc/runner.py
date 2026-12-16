@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from stlc.audit import AuditLog, sha256_json
 from stlc.config import REPO_ROOT
 from stlc.coverage.engine import get_engine
-from stlc.defects import DefectSource, FixtureSource, UncheckedSource
+from stlc.defects import DefectSource, FixtureSource
 from stlc.execution.backend import ExecutionBackend
 from stlc.execution.replay import REPLAY_DIR, ReplayBackend
 from stlc.graph import Deps, build_graph
@@ -147,16 +147,12 @@ def _backend(cfg: RunConfig) -> ExecutionBackend:
 
 
 def _defects(cfg: RunConfig) -> DefectSource:
-    """D24: a live run reads Azure DevOps; a replay run its fixture set's recorded snapshot."""
+    """D24: a live run reads the issue tracker (D25); a replay run reads its recorded snapshot."""
     if cfg.mode == "replay":
         return FixtureSource(Path(cfg.replay_root) / (cfg.fixture_set or "") / "defects.json")
-    import os
+    from stlc.stories import tracker
 
-    if not all(os.environ.get(k) for k in ("ADO_ORG_URL", "ADO_PROJECT", "ADO_PAT")):
-        return UncheckedSource("azure-devops", "Azure DevOps is not configured")
-    from stlc.stories.ado_defects import AdoDefectSource
-
-    return AdoDefectSource.from_env()
+    return tracker.defects()
 
 
 def _deps(cfg: RunConfig, run_dir: Path, audit: AuditLog) -> Deps:

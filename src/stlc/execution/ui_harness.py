@@ -78,6 +78,15 @@ def _read_stored_branch_values() -> None:
     assertion._stlc_shim = True
 
 
+def _supply_login_variables() -> None:
+    """Kane's export reads the servicing login as ``{{global.<name>}}``. With no TestMu credentials
+    on the VM the bindings take it from ``TESTMU_VAR_<name>`` (D26)."""
+    from stlc.scenarios import servicing_login_variables
+
+    for name, value in servicing_login_variables().items():
+        os.environ.setdefault(f"TESTMU_VAR_{name}", value)
+
+
 def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
     os.environ.setdefault("TESTMU_HEADLESS", "true")
     os.environ["TESTMU_RUN_TARGET"] = "local"
@@ -87,6 +96,7 @@ def run_export(test_py: Path, browser: str, fields: list[str]) -> dict:
     # a clean argv so only LT_BROWSER selects the browser.
     sys.argv = [str(test_py)]
     try:
+        _supply_login_variables()
         ns = runpy.run_path(str(test_py), run_name="kane_export")  # runs testmu.configure()
         import testmu
         from testmu import _test_state, _vars

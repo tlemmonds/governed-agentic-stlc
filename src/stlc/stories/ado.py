@@ -72,7 +72,7 @@ class Layout(BaseModel):
 
 
 class Story(BaseModel):
-    id: int
+    id: int | str  # 169 (Azure DevOps) or EVER-12 (Jira)
     type: str = ""
     title: str = ""
     state: str = ""

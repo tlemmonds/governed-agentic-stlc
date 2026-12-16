@@ -15,6 +15,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from stlc.defects import defect_ref
+from stlc.report.pairs import CSS as PAIRS_CSS
+from stlc.report.pairs import pair_grid
+
 BUNDLE_SCHEMA_VERSION = 4
 
 CSS = """
@@ -189,8 +193,8 @@ def _gate(bundle: dict) -> str:
     return head + _table(["dimension", "status", "triggers", "reasons"], rows)
 
 
-def _bugs(ids: list[int]) -> str:
-    return ", ".join(f"#{i}" for i in ids)
+def _bugs(ids: list[int | str]) -> str:
+    return ", ".join(defect_ref(i) for i in ids)
 
 
 def _open_defects(bundle: dict) -> str:
@@ -228,7 +232,7 @@ def _open_defects(bundle: dict) -> str:
             what.append("<b>unmapped</b>: a human must map it")
         rows.append(
             [
-                _e(f"#{x['id']}"),
+                _e(defect_ref(x["id"])),
                 _e(x["title"]),
                 _chip(x.get("severity") or "no severity", "hard" if i.get("blocker") else "soft"),
                 _e(x["state"]),
@@ -516,6 +520,7 @@ def _coverage(bundle: dict) -> str:
             rows,
             {1, 2, 3, 4, 5},
         )
+        + pair_grid(bundle)
         + "".join(parts)
     )
 
@@ -640,7 +645,7 @@ def render_html(bundle: dict[str, Any]) -> str:
         [
             "<!doctype html><html lang=en><head><meta charset=utf-8>",
             "<meta name=viewport content='width=device-width,initial-scale=1'>",
-            f"<title>{_e(title)}</title><style>{CSS}</style></head><body><main>",
+            f"<title>{_e(title)}</title><style>{CSS}{PAIRS_CSS}</style></head><body><main>",
             "<h1>EverDemo Lending · release confidence</h1>",
             f"<p class=muted>Run <span class=mono>{_e(run['run_id'])}</span> · status "
             f"{_e(run['status'])} · BRD {_e(brd.get('version'))} ({_e(brd.get('spec_version'))}, "

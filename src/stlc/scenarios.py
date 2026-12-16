@@ -128,6 +128,13 @@ def load_catalog(path: Path | None = None) -> dict:
     return yaml.safe_load((path or config_dir() / "scenarios.yaml").read_text(encoding="utf-8"))
 
 
+def servicing_login_variables() -> dict[str, str]:
+    """The AUT's demo servicing login, by Kane variable name (D26). Kane authors with these names
+    and its export asks for them again on replay."""
+    login = load_catalog()["ui_servicing_login"]
+    return {"servicing_username": login["username"], "servicing_password": login["password"]}
+
+
 def underwriting_scenarios(
     cases: list[tuple[Case, list[str], Origin]],
     rules: Rules,

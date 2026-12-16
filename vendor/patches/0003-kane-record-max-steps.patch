@@ -1,0 +1,14 @@
+diff --git a/ci/kane_record.py b/ci/kane_record.py
+index fa704da..3c64b2d 100644
+--- a/ci/kane_record.py
++++ b/ci/kane_record.py
+@@ -117,7 +117,8 @@ def record(
+         "--agent",
+         "--headless",
+         "--timeout", str(timeout_seconds),
+-        "--max-steps", "30",
++        # [governed-agentic-stlc patch 0003] the adapter sets the step budget per flow.
++        "--max-steps", os.environ.get("KANE_RECORD_MAX_STEPS", "30"),
+     ]
+     if code_export_dir is not None:
+         code_export_dir.mkdir(parents=True, exist_ok=True)

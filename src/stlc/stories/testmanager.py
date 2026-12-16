@@ -1,6 +1,6 @@
 """Test cases from TestMu AI Test Manager (formerly LambdaTest), for the console. Read-only.
 
-Stories in Azure DevOps cite Test Manager cases by their display ID (``TC-48186``). This client
+Stories cite Test Manager cases by their display ID (``TC-48186``). This client
 looks them up in one project (``TM_PROJECT``, default "EverDemo Lending") over the Test Manager
 REST API, with the TestMu credentials the live tier already uses (``LT_USERNAME`` /
 ``LT_ACCESS_KEY``) in a Basic auth header, never in a URL. Only test-case fields are kept;

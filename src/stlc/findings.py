@@ -100,7 +100,7 @@ class Finding(BaseModel):
     ui_equals_api: bool | None = None
     critical: bool = False
     reason: str
-    known_defects: list[int] = Field(default_factory=list)  # open defects on it (D24)
+    known_defects: list[int | str] = Field(default_factory=list)  # open defects on it (D24)
     derivation: list[str] = Field(default_factory=list)
 
 

@@ -31,7 +31,10 @@ class AutClient:
     def __init__(self, base_url: str, transport: httpx.BaseTransport | None = None):
         self.base_url = base_url.rstrip("/")
         self.http = httpx.Client(
-            base_url=self.base_url, timeout=DEFAULT_TIMEOUT, transport=transport
+            base_url=self.base_url,
+            timeout=DEFAULT_TIMEOUT,
+            # Retries a connection that could not be opened, never a request that was sent.
+            transport=transport or httpx.HTTPTransport(retries=3),
         )
 
     def close(self) -> None:

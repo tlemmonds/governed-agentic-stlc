@@ -37,7 +37,7 @@ ingest_brd → ingest_defects → analyse → hitl_1 → design → generation_c
 | Layer | What it does | Where |
 | --- | --- | --- |
 | Spec | BRD snapshot parsed into requirements keyed by the BRD's own IDs | `src/stlc/brd/`, `fixtures/brd/` |
-| Open defects | Open ADO bugs mapped to requirements by rule; where they block a test route (D24) | `defects.py`, `config/dependencies.yaml` |
+| Open defects | Open tracker bugs mapped to requirements by rule; where they block a test route (D24) | `defects.py`, `config/dependencies.yaml` |
 | Oracle | Underwriting and money math as pure `Decimal` functions | `src/stlc/oracle/`, `config/rules.yaml` |
 | Design | LLM proposes parameter assignments (no expected values); checked, then gap-filled to t-way coverage | `src/stlc/agents/`, `src/stlc/coverage/` |
 | Execution | API matrix and Kane-authored UI flows on HyperExecute (Chrome + WebKit), or recorded replay | `src/stlc/execution/` |
@@ -61,7 +61,7 @@ clears. A trigger the config does not list counts as hard.
 | `MISSING_EVIDENCE` | Evidence that should exist does not | RED |
 | `TOOL_DISAGREEMENT` | Kane and Playwright read different values | RED on critical requirements |
 
-Defects are drafted, never filed. A finding that an open ADO bug already explains is labelled with
+Defects are drafted, never filed. A finding that an open bug in the tracker already explains is labelled with
 it (D24); the label never changes the class or the verdict.
 
 ## Quick start
@@ -170,15 +170,16 @@ settings menu holding **Architecture**. Conversations are saved per signed-in us
 `runs/_console/conversations/`; nobody else can list or open them (D23).
 
 It opens on **"What would you like to test today?"**. Type something like *"I would like to test
-user story 169"*, and the console:
+EVER-12"*, and the console:
 
-1. fetches that work item from Azure DevOps (set `ADO_ORG_URL`, `ADO_PROJECT`, `ADO_PAT` in `.env`;
-   the PAT needs Work Items: Read);
+1. fetches that issue from Jira (set `JIRA_BASE_URL`, `JIRA_PROJECT`, `JIRA_EMAIL`,
+   `JIRA_API_TOKEN` in `.env`). Azure DevOps still works with `TRACKER=ado` and the `ADO_*`
+   settings (D25);
 2. shows its title, description and tags, and under **each acceptance criterion** the test cases
    already in this repo that cover it: the scenarios (`SC-###`) for the BRD requirements the
    criterion links to, with expected values, tier and latest result (labelled with that run's bug
    preset). Links come from BRD IDs named in the story, or from `config/story_links.yaml` for
-   stories that don't name them (story 169 today). Nothing creates test cases;
+   stories that don't name them. Nothing creates test cases;
 3. lists the **TestMu AI Test Manager** cases the story cites (`TC-#####`), read from the
    "EverDemo Lending" project with the `LT_USERNAME`/`LT_ACCESS_KEY` the live tier already uses:
    status, automation status, folder, tags, description, preconditions and a link. Read-only, and
@@ -186,8 +187,8 @@ user story 169"*, and the console:
 4. offers **Test this story**: a governed run that puts that story's requirements and findings first.
 
 With `ANTHROPIC_API_KEY` in `.env`, the box is a chat with **GATE**, the intake agent (Claude Opus 5.5).
-Ask it things like *"what does story 169 cover and did it pass last time?"* or *"what should I run
-to check the cash-advance fee?"*. It can only read: Azure DevOps stories, Test Manager cases,
+Ask it things like *"what does EVER-12 cover and did it pass last time?"* or *"what should I run
+to check the cash-advance fee?"*. It can only read: tracker stories, Test Manager cases,
 BRD requirements and past runs. It acts through one tool, *propose a run*, which renders as a card that you start
 yourself. It cannot start runs, answer checkpoints, sign or override verdicts, or change rules or
 AUT flags. Each conversation has its own hash-chained audit log under `runs/_console/`. Without
@@ -225,7 +226,7 @@ stlc audit verify <run-id>
 | `stlc demo run [--bugs P] [--mode replay\|live] [--spec-version V] [--auto-approve]` | One governed run (default: replay, `none`) |
 | `stlc demo suite [--approver NAME]` | Replay all four demo scenarios, then the impact demo |
 | `stlc demo record --bugs P` | Run live under a preset and save the evidence as replay fixtures |
-| `stlc demo seed-defects` | Create the `[SYNTHETIC]` demo bugs in Azure DevOps (D24; PAT needs Read & Write) |
+| `stlc demo seed-defects` | Create the `[SYNTHETIC]` demo bugs in Azure DevOps (D24; `TRACKER=ado` only; PAT needs Read & Write) |
 | `stlc console [--port N] [--allow-live]` | Web console: runs, event stream, checkpoints, reports |
 | `stlc impact --change K=V [--run ID] [--verbose] [--json PATH]` | Rule-change impact and re-run set |
 | `stlc run …` / `stlc resume <run-id>` | Low-level run; resume a run parked at a human checkpoint |

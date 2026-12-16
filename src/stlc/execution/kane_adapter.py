@@ -26,7 +26,7 @@ from typing import Any
 from stlc.aut.client import AutClient
 from stlc.execution.backend import ANCHOR_FIELDS, Observation, ui_value
 from stlc.redact import redact
-from stlc.scenarios import UI_FIELDS, Scenario, load_catalog
+from stlc.scenarios import UI_FIELDS, Scenario, load_catalog, servicing_login_variables
 
 TESTID = {  # field -> data-testid on the screen where Kane reads it
     "decision": "decision-value",
@@ -149,6 +149,15 @@ def _wizard(bank_testid: str, income_edit: str = "") -> str:
     )
 
 
+# The servicing login reaches Kane as variables, its documented way to pass a login (D26). Written
+# into the objective text, it made TestMu's firewall refuse to save the recording (403).
+LOGIN_TEXT = (
+    "Enter {{servicing_username}} in the field with data-testid 'in-username' and "
+    "{{servicing_password}} in the field with data-testid 'in-password', then click the element "
+    "with data-testid 'login' and wait 2 seconds for the dashboard to load."
+)
+
+
 def objective(s: Scenario, base_url: str, persona_ids: dict[str, str]) -> str:
     """Deterministic Kane objective for a UI scenario (inputs only, no expected values)."""
     if s.kind in ("persona_flow", "underwriting"):
@@ -176,11 +185,7 @@ def objective(s: Scenario, base_url: str, persona_ids: dict[str, str]) -> str:
                 f"{_store(s.kind, 'decision_after_plaid')}."
             )
         return text + " Verify that the element with data-testid 'decision-value' is displayed."
-    portal = (
-        f"Go to {base_url}/portal. Wait 2 seconds, then click the element with data-testid "
-        "'login' to sign in as the prefilled servicing customer, and wait 2 seconds for the "
-        "dashboard to load."
-    )
+    portal = f"Go to {base_url}/portal and wait 2 seconds. {LOGIN_TEXT}"
     if s.kind == "cash_advance":
         stores = _stores(s.kind, UI_FIELDS["cash_advance"])
         return (
@@ -265,6 +270,12 @@ print("@@RESULT@@" + json.dumps(res, default=str))
 # measured where it belongs, on the cross-browser replays and their retries. A genuinely broken
 # screen fails the retry too and stays error evidence.
 AUTHORING_RETRIES = 2
+# Kane's step budget for one pass through a flow. The vendored 30 was too tight: one pass of the
+# application alone takes about 23 steps, and SC-005 (two passes) hit it three times (D26).
+MAX_STEPS = 60
+# SC-005 took 349, 454 and about 515 s of its first 600 s limit, so its second
+# pass counts double: 900 s in all. A retry costs more time than a longer wait (D26).
+SECOND_PASS_TIME = 2
 
 
 def _run_tree(
@@ -327,8 +338,17 @@ class KaneUI:
         self.workdir, self.base_url = Path(workdir), base_url
         self.timeout_s, self.workers, self.build_name = timeout_s, workers, build_name
         self.persona_ids = load_catalog().get("ui_persona_ids", {})
+        self.login_variables = servicing_login_variables()
         self.exports: dict[str, Path] = {}  # scenario id -> exported test.py
         self.dropped: dict[str, list[str]] = {}  # scenario id -> misanchored, never replayed
+
+    def _write_login_variables(self) -> None:
+        """Kane reads ``.testmuai/variables/*.json`` from its working directory. Not marked
+        secret: it is the AUT's synthetic demo login."""
+        path = self.workdir / "vendor" / ".testmuai" / "variables" / "servicing_login.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        values = {name: {"value": value} for name, value in self.login_variables.items()}
+        path.write_text(json.dumps(values, indent=2), encoding="utf-8")
 
     def _run_one(self, s: Scenario) -> Observation:
         try:
@@ -348,16 +368,29 @@ class KaneUI:
                 source="live",
             )
 
+    @staticmethod
+    def _passes(s: Scenario) -> int:
+        """How many times the flow goes through the application (SC-005: twice)."""
+        return 2 if "decision_after_plaid" in s.expected else 1
+
+    def timeout_for(self, s: Scenario) -> int:
+        """SC-005 was cut off seconds before finishing (D26): its second pass gets extra time."""
+        return self.timeout_s * (1 + SECOND_PASS_TIME * (self._passes(s) - 1))
+
+    def max_steps_for(self, s: Scenario) -> int:
+        return MAX_STEPS * self._passes(s)
+
     def _author(self, s: Scenario) -> Observation:
         sc_dir = self.workdir / "kane" / s.id
         sc_dir.mkdir(parents=True, exist_ok=True)
+        timeout_s = self.timeout_for(s)
         args = {
             "objective": objective(s, self.base_url, self.persona_ids),
             "sc_id": s.id,
             "req": s.covers[0],
             "title": s.title,
             "key": s.key,
-            "timeout": self.timeout_s,
+            "timeout": timeout_s,
             "asset": str(sc_dir / f"{s.id.lower()}_test.md"),
             "export": str(sc_dir / "export"),
             "build": self.build_name,
@@ -373,8 +406,9 @@ class KaneUI:
                     **os.environ,
                     "KANE_AUTH_MODE": "stored",
                     "KANE_CLI_USER_AGENT": "governed-stlc",
+                    "KANE_RECORD_MAX_STEPS": str(self.max_steps_for(s)),
                 },
-                timeout=self.timeout_s + 120,
+                timeout=timeout_s + 120,
                 log_dir=sc_dir,
             )
             (sc_dir / "driver.log").write_text(
@@ -483,6 +517,8 @@ class KaneUI:
         ui = [s for s in scenarios if "ui" in s.tiers and s.expected_status == "determined"]
         apply_flows = [s for s in ui if s.kind in ("persona_flow", "underwriting")]
         portal = [s for s in ui if s not in apply_flows]
+        if portal:
+            self._write_login_variables()
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             out = list(pool.map(self._run_one, apply_flows))
         for s in portal:

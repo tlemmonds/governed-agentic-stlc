@@ -14,15 +14,18 @@ from stlc.stories.ado import Story
 LINKS_FILE = "config/story_links.yaml"
 
 
-def load_links(path: Path | None = None) -> dict[int, dict]:
+def load_links(path: Path | None = None) -> dict[int | str, dict]:
     path = path or config_dir() / "story_links.yaml"
     if not path.exists():
         return {}
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return {int(k): v or {} for k, v in (raw.get("stories") or {}).items()}
+    return {
+        int(k) if str(k).isdigit() else str(k).upper(): v or {}
+        for k, v in (raw.get("stories") or {}).items()
+    }
 
 
-def apply_links(story: Story, known_ids: set[str], links: dict[int, dict]) -> Story:
+def apply_links(story: Story, known_ids: set[str], links: dict[int | str, dict]) -> Story:
     """Add the configured links to ``story`` (IDs not in the BRD are reported, not used)."""
     entry = links.get(story.id)
     if not entry:

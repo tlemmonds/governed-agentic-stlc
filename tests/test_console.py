@@ -356,6 +356,7 @@ def test_story_card_lists_existing_test_cases_per_criterion(tmp_path):
     try:
         rid = c.post("/api/runs", {"bugs": "none", "mode": "replay"})[1]["run_id"]
         s = c.wait(rid, _at("review"))
+        review = s["checkpoint"]["payload"]
         c.post(
             f"/api/runs/{rid}/answer",
             {
@@ -375,6 +376,9 @@ def test_story_card_lists_existing_test_cases_per_criterion(tmp_path):
     finally:
         c.close()
     before = sorted((tmp_path / "reg.json").read_text("utf-8"))
+    inv = review["inventory"]  # D27: every test in this plan already has an ID
+    assert inv["total"] == len(inv["tests"]) > 0 and all(t["id"] for t in inv["tests"])
+    assert con.ask_story(169)["change"] is None  # the story states no rule change
     tc = con.ask_story(169)["test_cases"]
     assert tc["run_id"] == rid and tc["aut_bug_preset"] == "none"
     first, second, third = tc["criteria"]
@@ -465,7 +469,7 @@ def test_chat_streams_what_gate_is_doing(tmp_path):
         assert status == 200 and res["cards"][0]["story"]["id"] == 169
         assert c.statuses[:2] == [
             "Reading your request",
-            "Searching Azure DevOps for work item 169",
+            "Searching Azure DevOps for 169",
         ]
         assert "Finding this repo's test cases for each criterion" in c.statuses
     finally:

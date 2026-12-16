@@ -4,6 +4,7 @@ rendering and artifacts, vendor patches, missing-evidence fill. HTTP is mocked."
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -807,3 +808,94 @@ def test_a_run_never_deletes_a_lock_it_no_longer_holds(tmp_path):
     assert path.exists() and second.holder()["token"] == second.token
     second.release()
     assert not path.exists()
+
+
+def test_servicing_objectives_type_the_login_not_rely_on_a_prefilled_form(scenarios):
+    """D26: the AUT's portal form is empty; a flow that assumes a prefill never signs in."""
+    catalog = load_catalog()
+    login = catalog["ui_servicing_login"]
+    portal = [
+        s
+        for s in scenarios
+        if "ui" in s.tiers and s.kind in ("cash_advance", "cash_advance_double_confirm", "payment")
+    ]
+    assert portal
+    for s in portal:
+        text = objective(s, BASE, catalog["ui_persona_ids"])
+        assert "Enter {{servicing_username}} in the field with data-testid 'in-username'" in text
+        assert "{{servicing_password}} in the field with data-testid 'in-password'" in text
+        assert "prefilled" not in text
+        # Passed as Kane variables: in the text, it makes TestMu refuse to save the recording.
+        assert login["username"] not in text and login["password"] not in text
+        assert text.index("in-password") < text.index("'login'")
+
+
+def test_kane_gets_the_servicing_login_as_variables(tmp_path):
+    from stlc.execution import kane_adapter
+
+    kane = kane_adapter.KaneUI(tmp_path, BASE)
+    kane._write_login_variables()
+    written = json.loads(
+        (tmp_path / "vendor/.testmuai/variables/servicing_login.json").read_text("utf-8")
+    )
+    login = load_catalog()["ui_servicing_login"]
+    assert written == {
+        "servicing_username": {"value": login["username"]},
+        "servicing_password": {"value": login["password"]},
+    }
+
+
+def test_replay_supplies_the_login_variables_kanes_export_asks_for(monkeypatch):
+    from stlc.execution import ui_harness
+
+    login = load_catalog()["ui_servicing_login"]
+    monkeypatch.setenv("TESTMU_VAR_servicing_username", "someone.else")  # an override wins
+    monkeypatch.setenv("TESTMU_VAR_servicing_password", "x")
+    monkeypatch.delenv("TESTMU_VAR_servicing_password")
+    ui_harness._supply_login_variables()
+    assert os.environ["TESTMU_VAR_servicing_username"] == "someone.else"  # noqa: SIM112
+    assert os.environ["TESTMU_VAR_servicing_password"] == login["password"]  # noqa: SIM112
+
+
+def test_a_flow_that_applies_twice_gets_more_kane_time_and_steps(scenarios, tmp_path):
+    from stlc.execution import kane_adapter
+
+    kane = kane_adapter.KaneUI(tmp_path, BASE)
+    ui = [s for s in scenarios if "ui" in s.tiers]
+    twice = {s.id for s in ui if "decision_after_plaid" in s.expected}
+    assert twice
+    assert {s.id for s in ui if kane.timeout_for(s) == 3 * kane.timeout_s} == twice
+    assert {s.id for s in ui if kane.max_steps_for(s) == 2 * kane_adapter.MAX_STEPS} == twice
+
+
+def test_the_staged_recorder_passes_the_step_budget_to_kane(tmp_path, monkeypatch):
+    import importlib.util
+
+    d = stage_vendor(tmp_path / "v")
+    monkeypatch.syspath_prepend(str(d / "ci"))
+    spec = importlib.util.spec_from_file_location("staged_record", d / "ci" / "kane_record.py")
+    rec = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rec)
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(rec, "_kane_exe", lambda: "kane-cli")
+    monkeypatch.setattr(rec.subprocess, "run", fake_run)
+    monkeypatch.setenv("KANE_AUTH_MODE", "stored")
+    monkeypatch.setenv("KANE_RECORD_MAX_STEPS", "120")
+    rec.record(
+        "x",
+        sc_id="SC-005",
+        requirement_id="r",
+        description="d",
+        description_hash="h",
+        feature="f",
+        asset_path=tmp_path / "a_test.md",
+        build_name="b",
+        username="",
+        access_key="",
+    )
+    assert seen[0][seen[0].index("--max-steps") + 1] == "120"

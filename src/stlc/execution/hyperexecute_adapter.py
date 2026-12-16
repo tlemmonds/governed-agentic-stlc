@@ -29,7 +29,7 @@ HE_REQUIREMENTS = [
     "pydantic>=2.6",
     "pyyaml>=6.0",
     "beautifulsoup4>=4.12",
-    "testmuai-playwright-bindings==0.1.42",
+    "testmuai-playwright-bindings==0.1.66",
     "playwright==1.57.0",
 ]
 SERVICING_KINDS = {"cash_advance", "payment", "interest"}

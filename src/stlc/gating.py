@@ -20,7 +20,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from stlc.config import config_dir
-from stlc.defects import DefectAnalysis
+from stlc.defects import DefectAnalysis, DefectId, defect_ref
 from stlc.findings import Finding
 from stlc.generation_checks import CheckReport
 from stlc.hitl import AUTO_ACTOR
@@ -334,8 +334,8 @@ def _open_defects(defects: DefectAnalysis, scenarios: list[Scenario]) -> Dimensi
         "unmapped": defects.unmapped,
     }
 
-    def bugs(ids: list[int]) -> str:
-        return ", ".join(f"#{i}" for i in ids)
+    def bugs(ids: list[DefectId]) -> str:
+        return ", ".join(defect_ref(i) for i in ids)
 
     if blocked_all:
         d.triggers.append("open_defect_blocks_scenario")

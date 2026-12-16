@@ -3,6 +3,7 @@
 Gaps between TestMu components found while wiring Phase 4, how this repo bridges each, and
 what to report upstream. Versions: kane-cli 0.8.16, testmuai-playwright-bindings 0.1.42
 (0.1.44 checked: same behaviour), HyperExecute CLI 0.2.342.
+Re-checked 2026-12-15 (D26): kane-cli 0.10.16, bindings 0.1.66, HyperExecute CLI 0.2.373.
 
 | # | Component | Gap | Bridge in this repo |
 |---|---|---|---|

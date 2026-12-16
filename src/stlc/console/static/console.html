@@ -152,6 +152,9 @@ border-radius:5px;padding:1px 7px}
 .links .muted{font-size:13px}
 @media (max-width:640px){.statement,.items{grid-template-columns:1fr}.statement dt{padding-top:0}}
 .card.inset{background:var(--bg);margin-top:16px}
+.card.inset>h3:first-child{margin-top:0}
+table.counts td:first-child{width:1%;text-align:right;padding-right:14px}
+.count{font-size:22px;font-variant-numeric:tabular-nums}
 .focus{border:2px solid var(--accent)}
 .events td{font-size:13px}.events tr.hitl td{background:var(--yellow-bg)}
 .events tr.fail td{background:var(--red-bg)}
@@ -344,7 +347,7 @@ function showUser(u) {
 }
 
 // --- Markdown for agent replies --------------------------------------------------------------
-// A small renderer that builds DOM nodes, never HTML strings: the text can quote Azure DevOps
+// A small renderer that builds DOM nodes, never HTML strings: the text can quote Jira, Azure DevOps
 // content, so nothing in it is ever interpreted as markup. Links are http(s) only.
 const MD_INLINE = /(`+)([^`]+?)\1|\*\*(.+?)\*\*|__(.+?)__|\*(?!\s)([^*]+?)\*|(?<![\w])_(?!\s)([^_]+?)_(?![\w])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 function mdInline(text) {
@@ -512,11 +515,11 @@ function criterionHead(n, it, fallback) {
     it && it.refs.length ? el("div", {class: "links"}, it.refs.map(r => chip(r, "ref"))) : "");
 }
 
-function storyMeta(s) {
+function storyMeta(s, tracker) {
   const sprint = (s.iteration || "").split("\\").pop();
   const bits = [el("b", {}, `${s.type || "Work item"} ${s.id}`), s.state ? chip(s.state, "plain") : "",
     sprint && sprint !== s.area ? el("span", {}, sprint) : "", s.area ? el("span", {}, s.area) : "",
-    s.url ? el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, "Open in Azure DevOps ↗") : ""]
+    s.url ? el("a", {href: s.url, target: "_blank", rel: "noopener noreferrer"}, `Open in ${tracker} ↗`) : ""]
     .filter(Boolean);
   const row = [];
   bits.forEach((b, i) => { if (i) row.push(el("span", {class: "sep"}, "·")); row.push(b); });
@@ -565,12 +568,13 @@ function tmSection(tm) {
     (tm.missing || []).length ? el("p", {class: "err"}, `Not found in '${tm.project}': ${tm.missing.join(", ")}`) : ""];
 }
 
-// D24: open Azure DevOps Bugs and what they block. Computed by GATE's rules, not by the LLM.
+// D24: the tracker's open Bugs and what they block. Computed by GATE's rules, not by the LLM.
+const bugRef = id => typeof id === "number" ? "#" + id : id;  // #11 (ADO) or EVER-11 (Jira)
 function defectRows(list) {
   return el("div", {class: "scroll"}, el("table", {class: "tc"},
     el("thead", {}, el("tr", {}, ["bug", "title", "severity", "maps to", "impact"].map(h => el("th", {}, h)))),
     el("tbody", {}, list.map(d => el("tr", {},
-      el("td", {}, el("b", {}, "#" + d.id), el("div", {class: "muted"}, d.state)),
+      el("td", {}, el("b", {}, bugRef(d.id)), el("div", {class: "muted"}, d.state)),
       el("td", {}, d.title),
       el("td", {}, chip(d.severity || "no severity", d.blocker ? "hard" : "soft")),
       el("td", {}, d.requirements.length ? d.requirements.map(r => chip(r, "ref")) : el("span", {class: "muted"}, "nothing"),
@@ -581,30 +585,91 @@ function defectRows(list) {
         d.unmapped ? el("div", {class: "err"}, "Unmapped: a human must say what it affects") : "",
         !d.blocks.length && !d.known_on.length && !d.unmapped ? el("span", {class: "muted"}, "nothing in scope") : ""))))));
 }
-function defectSection(od) {
+function defectSection(od, tracker) {
   if (!od) return "";
   if (od.status === "not_checked") return [el("h3", {}, "Open defects"),
     el("p", {class: "err"}, `Not checked (${od.reason}). A defect that blocks testing can't be ruled out.`)];
   if (!od.defects.length) return [el("h3", {}, "Open defects"),
-    el("p", {class: "muted"}, `No open bug in Azure DevOps names these requirements (checked ${od.taken_at}).`)];
+    el("p", {class: "muted"}, `No open bug in ${tracker} names these requirements (checked ${od.taken_at}).`)];
   const blockers = od.defects.filter(d => d.blocks.length).length;
   return [el("h3", {}, `Open defects (${od.defects.length})`),
-    el("p", {class: "muted"}, `Open Azure DevOps bugs on this story's requirements, plus any that map to nothing. ` +
+    el("p", {class: "muted"}, `Open ${tracker} bugs on this story's requirements, plus any that map to nothing. ` +
       `${blockers ? blockers + " block a test route. " : ""}Severity ${od.blocker_max_severity} or worse counts as a blocker; GATE's readiness gate weighs these before anything runs.`),
     defectRows(od.defects)];
 }
 
+// D27: what the rule change a story states does to the existing tests. Computed by the oracle.
+const RULE_NAMES = {INCOME_MULTIPLE_CAP: "Maximum loan, as a share of income"};
+const BOUNDARY = {exactly_cap: "Exactly at the new maximum", "cap_plus_0.01": "$0.01 over the new maximum"};
+const money = v => { const n = Number(v); return v !== "" && Number.isFinite(n) ? "$" + n.toLocaleString("en-US", {minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2}) : (v || "-"); };
+const share = v => (Number(v) * 100).toLocaleString("en-US", {maximumFractionDigits: 2}) + "%";
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function countTable(rows) {
+  return el("div", {class: "scroll"}, el("table", {class: "tc counts"}, el("tbody", {}, rows.map(([n, label, note]) =>
+    el("tr", {}, el("td", {}, el("b", {class: "count"}, n)), el("td", {}, el("b", {}, label), note ? el("div", {class: "muted"}, note) : ""))))));
+}
+function changeSection(c) {
+  if (!c) return "";
+  const name = c.change.constant, isCap = name === "INCOME_MULTIPLE_CAP";
+  const show = v => isCap ? share(v) : v;
+  const head = [el("h3", {}, "What this change does to the tests"),
+    el("p", {}, el("b", {}, RULE_NAMES[name] || name), `: ${show(c.change.from)} → ${show(c.change.to)}`)];
+  if (!c.available) return el("div", {class: "card inset change"}, head, el("p", {class: "err"}, c.reason));
+  const value = (f, v) => f === "amount" ? money(v) : (v || "-");
+  return el("div", {class: "card inset change"}, head,
+    countTable([
+      [c.unchanged.length, "Still valid", "Existing tests that keep the same inputs and expected result."],
+      [c.updated.length, "Same test, new expected result", "Existing tests to keep, with the result GATE expects updated."],
+      [c.new.length, "New test cases needed", c.retired.length ? `They replace ${plural(c.retired.length, "existing test", "existing tests")} that checked the old limit.` : ""]]),
+    c.derives_boundaries ? "" : el("p", {class: "err"}, "GATE can't work out new limit cases for this rule. A person needs to add tests at the new value."),
+    el("p", {class: "muted"}, "Requirements affected: ", c.requirements.map(r => chip(r, "plain"))),
+    c.updated.length ? [el("h3", {}, "Expected results that change"), el("div", {class: "scroll"}, el("table", {class: "tc"},
+      el("thead", {}, el("tr", {}, ["test case", "what it checks", "today", "after the change"].map(h => el("th", {}, h)))),
+      el("tbody", {}, c.updated.map(u => el("tr", {}, el("td", {}, el("b", {}, u.id)), el("td", {}, u.title),
+        el("td", {}, u.changes.map(x => el("div", {}, `${x.field.replaceAll("_", " ")}: ${value(x.field, x.before)}`))),
+        el("td", {}, u.changes.map(x => el("div", {}, `${x.field.replaceAll("_", " ")}: ${value(x.field, x.after)}`))))))))] : "",
+    c.new.length ? el("details", {}, el("summary", {}, `See the ${plural(c.new.length, "new test case", "new test cases")}`), el("div", {class: "scroll"}, el("table", {class: "tc"},
+      el("thead", {}, el("tr", {}, ["replaces", "what it checks", "applicant", "amount requested", "expected (oracle)"].map(h => el("th", {}, h)))),
+      el("tbody", {}, c.new.map(n => { const a = n.changed_inputs.requested_amount; return el("tr", {},
+        el("td", {}, n.replaces.join(", ")),
+        el("td", {}, BOUNDARY[n.boundary] || n.boundary),
+        el("td", {}, `Income ${money(n.inputs.annual_income)}, score ${n.inputs.credit_score}, monthly debt ${money(n.inputs.monthly_debt)}`),
+        el("td", {}, a ? `${money(a.before)} → ${money(a.after)}` : money(n.inputs.requested_amount)),
+        el("td", {}, n.expected.decision + (n.expected.amount ? ` ${money(n.expected.amount)}` : "") + (n.expected.apr ? ` at ${n.expected.apr}%` : ""))); }))))) : "",
+    el("p", {class: "muted"}, `A plan only, worked out from the ${c.total} tests in ${c.run_id}. Nothing has been created or run, and a run today still tests ${show(c.current)}.`));
+}
+
+// D27: which tests in the plan already exist, the story's own first.
+function inventorySection(inv, story) {
+  if (!inv) return "";
+  const isNew = t => !t.id, fresh = inv.tests.filter(isNew);
+  const want = new Set((story && story.requirements) || []);
+  const mine = story ? inv.tests.filter(t => t.covers.some(r => want.has(r))) : [];
+  const mineNew = mine.filter(isNew).length;
+  const tests = list => el("ul", {}, list.map(t => el("li", {}, t.id ? [el("b", {}, t.id), " "] : "", t.title)));
+  return el("div", {class: "card inset inventory"}, el("h3", {}, "Existing and new tests"),
+    story ? el("p", {}, el("b", {}, `${story.id}: `),
+      want.size ? `${plural(mine.length - mineNew, "existing test covers", "existing tests cover")} this story, ${mineNew} to create.`
+        : "not linked to any requirement, so GATE can't tell which tests cover it.") : "",
+    el("p", {}, el("b", {}, "Full run: "), `${plural(inv.total, "test", "tests")}, ${inv.total - fresh.length} existing, ${fresh.length} new.`),
+    mine.length ? el("details", {}, el("summary", {}, `See this story's ${plural(mine.length, "test", "tests")}`), tests(mine)) : "",
+    fresh.length ? el("details", {open: fresh.length <= 10}, el("summary", {}, `See the ${plural(fresh.length, "new test", "new tests")}`), tests(fresh)) : "");
+}
+
+// cards saved before D25 have no tracker: they came from Azure DevOps
+const trackerName = res => (res.tracker || {}).label || "Azure DevOps";
 function storyCard(res, cfg, withStart = true) {
   const s = res.story;
   const opts = runOptions(cfg);
   const [btn, msg] = startButton(`Test story ${s.id}`, opts, {story_id: s.id});
   const reqs = res.requirements || [];
   return el("div", {class: "story"},
-    storyMeta(s),
+    storyMeta(s, trackerName(res)),
     el("h2", {class: "story-title"}, s.title || "(untitled)"),
     storyBody(s),
+    changeSection(res.change),
     tmSection(res.test_manager),
-    defectSection(res.open_defects),
+    defectSection(res.open_defects, trackerName(res)),
     res.test_cases && res.test_cases.available ? testCasesSection(res.test_cases, s)
       : (s.acceptance_criteria.length ? [el("h3", {}, "Acceptance criteria"),
         s.acceptance_criteria.map((a, i) => el("div", {class: "crit"},
@@ -748,7 +813,7 @@ async function home(chatId) {
       el("div", {class: "composer"}, box, send),
       // no line under the prompt when the chat is on; pattern mode still says how to use it
       cfg.agent ? "" : el("p", {class: "muted hint"},
-        "GATE is in pattern mode: name a story or work item, e.g. \"I would like to test user story 169\". Add ANTHROPIC_API_KEY to .env to turn on the chat.")),
+        `GATE is in pattern mode: name a story, e.g. "I would like to test ${cfg.tracker.example}". Add ANTHROPIC_API_KEY to .env to turn on the chat.`)),
     thread);
   app.replaceChildren(hero);
   if (chatId) {  // reopen a saved conversation as it was
@@ -914,8 +979,8 @@ function questionForm(p, form) {
   if (od) form.append(el("p", {class: "muted"}, od.status === "not_checked"
     ? `Open defects: not checked (${od.reason}).`
     : `Open defects: ${od.open} in ${od.source}` +
-      (Object.keys(od.blocked_paths).length ? `; blocking ${Object.entries(od.blocked_paths).map(([k, ids]) => `${od.path_labels[k] || k} (${ids.map(i => "#" + i).join(", ")})`).join("; ")}` : "") +
-      (od.unmapped.length ? `; unmapped ${od.unmapped.map(i => "#" + i).join(", ")}` : "") + "."));
+      (Object.keys(od.blocked_paths).length ? `; blocking ${Object.entries(od.blocked_paths).map(([k, ids]) => `${od.path_labels[k] || k} (${ids.map(bugRef).join(", ")})`).join("; ")}` : "") +
+      (od.unmapped.length ? `; unmapped ${od.unmapped.map(bugRef).join(", ")}` : "") + "."));
   if (q.options.length) form.append(radios("answer", q.options.map(o => [o.value, o.label]), null));
   else form.append(el("label", {}, "Answer"), el("textarea", {name: "text"}));
   return () => {
@@ -944,7 +1009,7 @@ function readinessPanel(r, returned) {
     gateTable(r.dimensions));
 }
 
-function reviewForm(p, form) {
+function reviewForm(p, form, story) {
   const counts = {};
   for (const c of p.cases) counts[c.origin] = (counts[c.origin] || 0) + 1;
   const cov = Object.entries(p.coverage || {}).map(([k, v]) =>
@@ -954,7 +1019,7 @@ function reviewForm(p, form) {
   const editWrap = el("div", {hidden: true}, el("label", {}, "Edited test set and parameter model (both versions and a diff are stored)"), editBox);
   const choice = radios("decision", [["approve", "Approve"], ["edit", "Edit"], ["reject", "Reject"]], null);
   choice.addEventListener("change", () => { editWrap.hidden = picked(form, "decision") !== "edit"; });
-  form.append(readinessPanel(p.readiness, p.returned), el("p", {}, p.summary),
+  form.append(inventorySection(p.inventory, story), readinessPanel(p.readiness, p.returned), el("p", {}, p.summary),
     el("ul", {}, Object.entries(counts).map(([k, n]) => el("li", {}, `${n} ${k} case(s)`)), cov.map(c => el("li", {}, c))),
     el("details", {}, el("summary", {}, "Parameter model"),
       el("pre", {class: "mono"}, JSON.stringify(p.model_parameters, null, 2))),
@@ -1010,14 +1075,14 @@ function signoffForm(p, form) {
 
 const TITLES = {question: "HITL-1 · one clarifying question", review: "HITL-2a · approve the test set and parameter model", signoff: "HITL-2b · sign the verdict"};
 
-function checkpointCard(runId, cp, onDone) {
+function checkpointCard(runId, cp, onDone, story) {
   const p = cp.payload;
   const form = el("div");
   const build = {question: questionForm, review: reviewForm, signoff: signoffForm}[cp.kind];
   const msg = el("p", {class: "err"});
   const card = el("section", {class: "card checkpoint"}, el("h2", {}, TITLES[cp.kind] || cp.kind));
   if (!build) { card.append(el("pre", {class: "mono"}, JSON.stringify(p, null, 2))); return card; }
-  const collect = build(p, form);
+  const collect = build(p, form, story);
   const send = el("button", {onclick: async () => {
     msg.textContent = ""; send.disabled = true;
     try {
@@ -1062,7 +1127,7 @@ async function runView(runId) {
       const f = await getJSON(`/api/runs/${runId}/focus`);
       const st = f.story;
       focusSlot.replaceChildren(el("section", {class: "card focus"},
-        el("p", {class: "muted"}, `Testing ${st.type || "work item"} ${st.id} from Azure DevOps`,
+        el("p", {class: "muted"}, `Testing ${st.type || "work item"} ${st.id} from ${st.tracker || "Azure DevOps"}`,
           st.url ? [" · ", el("a", {href: st.url, target: "_blank", rel: "noopener noreferrer"}, "open")] : ""),
         el("h2", {}, st.title),
         f.requirements.length ? requirementTable(f.requirements) : el("p", {class: "err"}, "The story names no BRD requirement."),
@@ -1074,7 +1139,7 @@ async function runView(runId) {
     if (!cp) { cpSlot.replaceChildren(); cpHash = null; }
     else if (cp.payload_hash !== cpHash) {
       cpHash = cp.payload_hash;
-      cpSlot.replaceChildren(checkpointCard(runId, cp, () => { cpSlot.replaceChildren(el("p", {class: "muted"}, "Answer sent. The run continues…")); }));
+      cpSlot.replaceChildren(checkpointCard(runId, cp, () => { cpSlot.replaceChildren(el("p", {class: "muted"}, "Answer sent. The run continues…")); }, (s.metadata || {}).story));
     }
     logSlot.replaceChildren(s.controller_log.length ? el("section", {class: "card"}, el("h2", {}, "Controller"),
       el("pre", {class: "mono"}, s.controller_log.join("\n"))) : "");
@@ -1132,14 +1197,14 @@ function archDiagram() {
   ];
   const sx = i => 36 + i * 162;
   return sv("svg", {class: "arch", viewBox: "0 0 1200 600", role: "img",
-      "aria-label": "GATE architecture: engineer, console, intake agent and Azure DevOps on top; the governed pipeline in the middle; spec, execution, application under test and the audit record below"},
+      "aria-label": "GATE architecture: engineer, console, intake agent and the issue tracker on top; the governed pipeline in the middle; spec, execution, application under test and the audit record below"},
     sv("defs", {}, sv("marker", {id: "ah", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse"},
       sv("path", {d: "M0,0 L10,5 L0,10 z"}))),
     // row 1: who and where
     archBox(20, 30, 210, 100, "hum", "QA engineer", ["opens GATE from VS Code", "signed in through SSO"]),
     archBox(290, 30, 250, 100, "det", "GATE console", ["stories, test cases, runs", "checkpoint answers"]),
     archBox(610, 30, 250, 100, "llm", "Intake agent (Claude)", ["read tools + propose_run", "cannot start, answer, sign"]),
-    archBox(930, 30, 250, 100, "ext", "ADO · Test Manager", ["user stories + TestMu test", "cases, read-only, no PII"]),
+    archBox(930, 30, 250, 100, "ext", "Jira · Test Manager", ["user stories + TestMu test", "cases, read-only, no PII"]),
     arrow([[230, 80], [288, 80]]), label(259, 72, "uses"),
     arrow([[540, 80], [608, 80]], {both: true}), label(574, 72, "chat"),
     arrow([[860, 80], [928, 80]]), label(894, 72, "reads"),
@@ -1182,11 +1247,11 @@ function architecturePage() {
     ["No LLM-authored expected values", "The design schema has no field for them (extra=\"forbid\"). Expected values come only from the oracle, in build_scenarios."],
     ["A human is accountable", "HITL-1, HITL-2a and HITL-2b. An answer counts only for the checkpoint whose payload hash it names, from the signed-in user. Auto-approve is never final."],
     ["Judge before executing", "The readiness gate checks the plan before HITL-2a and again on the approved set, using the same gating.yaml as the final gate. It checks planned coverage per requirement, orphan scenarios, combinatorial coverage, cases the oracle can't determine, and pending attestations. A hard blocker never executes (D21)."],
-    ["Know the open defects first", "ingest_defects snapshots the open Azure DevOps bugs, maps each to BRD requirements by rule (IDs in the bug, or its linked story) and works out where it blocks testing: a blocker on a test route (config/dependencies.yaml, e.g. servicing sign-in for the UI tier), a known defect on a requirement, or an unmapped bug a human must map. The readiness gate weighs it before anything runs; not checked is never read as none (D24)."],
+    ["Know the open defects first", "ingest_defects snapshots the tracker's open bugs, maps each to BRD requirements by rule (IDs in the bug, or its linked story) and works out where it blocks testing: a blocker on a test route (config/dependencies.yaml, e.g. servicing sign-in for the UI tier), a known defect on a requirement, or an unmapped bug a human must map. The readiness gate weighs it before anything runs; not checked is never read as none (D24)."],
     ["Fail closed", "Missing evidence is never a pass, and an unlisted gate trigger counts as hard. With nobody signed in, GATE is read-only."],
     ["Everything is on the record", "Each run and each chat session has an append-only, hash-chained audit log (stlc audit verify)."],
     ["The AUT is never modified", "Only the demo controller (demo/) touches the bug-control API, under a lock, and it refuses flags it didn't set."],
-    ["No secrets or real PII", "Secrets come from .env, which is gitignored. Credentials go in headers, never URLs, and logs are redacted. Data is synthetic, and person fields from ADO and Test Manager are dropped."],
+    ["No secrets or real PII", "Secrets come from .env, which is gitignored. Credentials go in headers, never URLs, and logs are redacted. Data is synthetic, and person fields from the tracker and Test Manager are dropped."],
   ];
   app.replaceChildren(
     el("section", {class: "card"},

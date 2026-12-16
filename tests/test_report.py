@@ -13,6 +13,7 @@ import pytest
 
 from stlc.config import REPO_ROOT
 from stlc.hitl import AutoApproveGate
+from stlc.report.pairs import pair_grid
 from stlc.report.render import render_html
 from stlc.runner import RunConfig, start
 
@@ -81,3 +82,22 @@ def test_spec_issue_shows_the_full_precision_computation(reports):
     _, html = reports["none"]
     assert "Spec issue routed to a human" in html
     assert "142.4206834" in html and "No defect is filed" in html
+
+
+def test_pairwise_grid_matches_the_engines_own_figures(reports):
+    """D28: one cell per valid pair, before and after gap-fill, from the bundle alone."""
+    bundle, _ = reports["demo-red"]
+    html_ = pair_grid(bundle)
+    designed, approved = re.findall(r"<div class='pane p-\d'>(.*?)</table>", html_, re.S)
+    t2 = bundle["coverage"]["t2"]
+    for pane, rep in ((designed, t2["before"]), (approved, t2["approved"])):
+        gaps = len(re.findall(r"<td class=n0 ", pane))
+        cells = len(re.findall(r"<td class=n\d ", pane))
+        assert (cells, cells - gaps) == (rep["total"], rep["covered"])
+    assert "cannot occur" in approved
+
+
+def test_pairwise_grid_is_left_out_when_the_numbers_disagree(reports):
+    bundle = json.loads(json.dumps(reports["demo-red"][0]))
+    bundle["coverage"]["t2"]["approved"]["covered"] -= 1
+    assert pair_grid(bundle) == ""
